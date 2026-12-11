@@ -1,6 +1,6 @@
 """Hand-placed CMOS schematics as clean SVG (and PNG), in the analog-tuner style.
 
-    import sys; sys.path.insert(0, "<이 스킬 폴더>/scripts")
+    import sys; sys.path.insert(0, "<skill folder>/scripts")
     from schem import Schematic
 
     s = Schematic("공통 소스 증폭기")
@@ -428,6 +428,132 @@ class Schematic:
             self.text(*lp, pin, "note", a, owner=name)
             t[pin] = q
         return t
+
+    def diode(self, a, b, name, value=""):
+        """Diode between two points on one line; current flows a → b (anode at a, bar at b)."""
+        vertical, m, _ = self._two_terminal(a, b, 16)
+        x, y = m
+        if vertical:
+            d = 1 if b[1] > a[1] else -1
+            self.parts.append(f'<polygon class="w" points="{x - 10:g},{y - 8 * d:g} {x + 10:g},{y - 8 * d:g} {x:g},{y + 8 * d:g}"/>')
+            self.parts.append(f'<line class="w plate" x1="{x - 10:g}" y1="{y + 8 * d:g}" x2="{x + 10:g}" y2="{y + 8 * d:g}"/>')
+            box = (x - 10, y - 8, x + 10, y + 8)
+        else:
+            d = 1 if b[0] > a[0] else -1
+            self.parts.append(f'<polygon class="w" points="{x - 8 * d:g},{y - 10:g} {x - 8 * d:g},{y + 10:g} {x + 8 * d:g},{y:g}"/>')
+            self.parts.append(f'<line class="w plate" x1="{x + 8 * d:g}" y1="{y - 10:g}" x2="{x + 8 * d:g}" y2="{y + 10:g}"/>')
+            box = (x - 8, y - 10, x + 8, y + 10)
+        self.bodies.append((box, name))
+        self._value_label(vertical, m, name, value, 18)
+
+    def ind(self, a, b, name, value=""):
+        """Inductor (four bumps) between two points on one vertical or horizontal line."""
+        if (a[0] == b[0] and a[1] > b[1]) or (a[1] == b[1] and a[0] > b[0]):
+            a, b = b, a
+        vertical, m, _ = self._two_terminal(a, b, 40)
+        x, y = m
+        if vertical:
+            d = f"M{x:g},{y - 20:g} " + " ".join("a5,5 0 0 1 0,10" for _ in range(4))
+            box = (x, y - 20, x + 6, y + 20)
+        else:
+            d = f"M{x - 20:g},{y:g} " + " ".join("a5,5 0 0 1 10,0" for _ in range(4))
+            box = (x - 20, y - 6, x + 20, y)
+        self.parts.append(f'<path class="w" d="{d}"/>')
+        self.bodies.append((box, name))
+        self._value_label(vertical, m, name, value, 18)
+
+    def bjt(self, name, cx, cy, kind="npn", flip=False, size=""):
+        """Bipolar transistor. Base faces left (right if flip=True). Leads end 40 px above/below cy.
+        npn: top = collector, bot = emitter. pnp: top = emitter, bot = collector (substrate PNP in a bandgap).
+        Returns b, top, bot, c, e."""
+        s = -1 if flip else 1
+        g = [f'<line class="w plate" x1="{cx}" y1="{cy - 15}" x2="{cx}" y2="{cy + 15}"/>',
+             f'<line class="w" x1="{cx}" y1="{cy}" x2="{cx - 30 * s}" y2="{cy}"/>']
+        tx = cx + 20 * s
+        for sy in (-1, 1):
+            g.append(f'<polyline class="w" points="{cx},{cy + 7 * sy} {tx},{cy + 20 * sy} {tx},{cy + 40 * sy}"/>')
+            self.segs.append(((tx, cy + 20 * sy), (tx, cy + 40 * sy), name))
+        # arrow on the emitter diagonal: npn points out (down), pnp points in (toward the bar, top)
+        ey = 1 if kind == "npn" else -1
+        p0, p1 = (cx, cy + 7 * ey), (tx, cy + 20 * ey)
+        ux, uy = (p1[0] - p0[0]), (p1[1] - p0[1])
+        L = math.hypot(ux, uy); ux, uy = ux / L, uy / L
+        if kind == "npn":
+            tip = (p0[0] + ux * L * 0.85, p0[1] + uy * L * 0.85); dx, dy = ux, uy
+        else:
+            tip = (p0[0] + ux * L * 0.3, p0[1] + uy * L * 0.3); dx, dy = -ux, -uy
+        bx, by = tip[0] - dx * 8, tip[1] - dy * 8
+        g.append(f'<polygon class="arrow" points="{tip[0]:.1f},{tip[1]:.1f} {bx - dy * 4:.1f},{by + dx * 4:.1f} {bx + dy * 4:.1f},{by - dx * 4:.1f}"/>')
+        self.parts.append(f'<g class="dev" data-dev="{html.escape(name)}">' + "".join(g) + "</g>")
+        body = (min(cx - 30 * s, tx), cy - 22, max(cx - 30 * s, tx), cy + 22)
+        self.bodies.append((body, name))
+        self._track((body[0], cy - 40), (body[2], cy + 40))
+        lx, anchor = cx + 28 * s, "start" if s > 0 else "end"
+        self.text(lx, cy - 2, name, "dname", anchor, owner=name)
+        for i, line in enumerate(size.split("\n") if size else []):
+            self.text(lx, cy + 16 + 17 * i, line, "dsize", anchor, owner=name)
+        t = {"b": (cx - 30 * s, cy), "top": (tx, cy - 40), "bot": (tx, cy + 40)}
+        t["c"], t["e"] = (t["top"], t["bot"]) if kind == "npn" else (t["bot"], t["top"])
+        return t
+
+    def inverter(self, x, y, name=""):
+        """Inverter pointing right; (x, y) = middle of its input side. Returns in, out (20 px leads)."""
+        self.parts.append(f'<polygon class="w" points="{x},{y - 15} {x + 26},{y} {x},{y + 15}"/>')
+        self.parts.append(f'<circle class="bubble" cx="{x + 30:g}" cy="{y:g}" r="4"/>')
+        self.wire((x - 20, y), (x, y)); self.wire((x + 34, y), (x + 54, y))
+        self.bodies.append(((x, y - 15, x + 34, y + 15), name or "INV"))
+        self._track((x, y - 15), (x + 34, y + 15))
+        if name:
+            self.text(x + 12, y - 22, name, "dname", "middle", owner=name)
+        return {"in": (x - 20, y), "out": (x + 54, y)}
+
+    def gate(self, kind, x, y, name=""):
+        """2-input logic gate pointing right: and | nand | or | nor. (x, y) = middle of the input side.
+        Returns in1 (upper), in2 (lower), out."""
+        if kind in ("and", "nand"):
+            d = f"M{x},{y - 18} H{x + 20} A18,18 0 0 1 {x + 20},{y + 18} H{x} Z"
+            tipx, inx = x + 38, x
+        else:
+            d = (f"M{x},{y - 18} Q{x + 26},{y - 18} {x + 40},{y} Q{x + 26},{y + 18} {x},{y + 18} "
+                 f"Q{x + 9},{y} {x},{y - 18} Z")
+            tipx, inx = x + 40, x + 5
+        self.parts.append(f'<path class="w" d="{d}"/>')
+        out = tipx
+        if kind in ("nand", "nor"):
+            self.parts.append(f'<circle class="bubble" cx="{tipx + 4:g}" cy="{y:g}" r="4"/>')
+            out = tipx + 8
+        self.wire((out, y), (out + 20, y))
+        t = {"out": (out + 20, y)}
+        for key, yy in (("in1", y - 9), ("in2", y + 9)):
+            self.wire((x - 20, yy), (inx, yy))
+            t[key] = (x - 20, yy)
+        self.bodies.append(((x, y - 18, out, y + 18), name or kind))
+        self._track((x, y - 18), (out, y + 18))
+        if name:
+            self.text(x + 18, y - 26, name, "dname", "middle", owner=name)
+        return t
+
+    def iarrow(self, p, q, name=""):
+        """Current arrow drawn on an existing straight wire from p toward q, with its name beside it."""
+        mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+        if p[0] == q[0]:
+            d = 1 if q[1] > p[1] else -1
+            self.parts.append(f'<polygon class="arrow" points="{mx - 5:g},{my - 4 * d:g} {mx + 5:g},{my - 4 * d:g} {mx:g},{my + 5 * d:g}"/>')
+            if name:
+                self.text(mx + 9, my + 5, name, "net", "start")
+        else:
+            d = 1 if q[0] > p[0] else -1
+            self.parts.append(f'<polygon class="arrow" points="{mx - 4 * d:g},{my - 5:g} {mx - 4 * d:g},{my + 5:g} {mx + 5 * d:g},{my:g}"/>')
+            if name:
+                self.text(mx, my - 9, name, "net", "middle")
+
+    def vmark(self, a, b, name, side="right"):
+        """Voltage annotation between two points on one vertical line: + by a, − by b, name in between."""
+        x = a[0] + (14 if side == "right" else -14)
+        anc = "start" if side == "right" else "end"
+        self.text(x, a[1] + 6, "+", "note", anc)
+        self.text(x, b[1] + 4, "−", "note", anc)
+        self.text(x, (a[1] + b[1]) / 2 + 5, name, "net", anc)
 
     # ---------- checks and output ----------
     def check(self) -> list[str]:

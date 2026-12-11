@@ -10,7 +10,9 @@ CMOS·아날로그 IC 회로도를 깔끔한 SVG/PNG로 그리는 Claude Code �
 | | |
 |---|---|
 | ![](gallery/ota2s.png) | ![](gallery/folded_cascode.png) |
-| ![](gallery/inamp.png) | ![](gallery/parts.png) |
+| ![](gallery/inamp.png) | ![](gallery/bandgap.png) |
+
+![](gallery/parts.png)
 
 ## 설치
 

@@ -26,6 +26,7 @@ s.save("/tmp/cs_amp")        # → cs_amp.svg, cs_amp.png + "겹침 없음" 또�
 | `cascode_mirror.py` | 캐스코드 전류 미러 |
 | `ota2s.py` | 2단 Miller OTA, 가로 R·C, 바이어스를 이름표(vb)로 연결 |
 | `folded_cascode.py` | 폴디드 캐스코드: 바깥쪽 게이트 + 바이어스 이름표, 이름 붙인 노드 |
+| `bandgap.py` | 밴드갭: PNP(`bjt`), 회로 안의 증폭기 기호, 전류 화살표, 게이트 이름표 |
 | `inamp.py` | **기호 수준**: 같은 OTA 3개를 삼각형으로, 셀 그림은 따로 |
 | `parts.py` | 모든 기호 모음 (라이브러리 고친 뒤 모양 확인용) |
 
@@ -42,6 +43,11 @@ s.save("/tmp/cs_amp")        # → cs_amp.svg, cs_amp.png + "겹침 없음" 또�
 | `switch(a, b, name, closed)` | 스위치. name에는 위상(φ1) | — |
 | `tgate(a, b, name)` | 전송 게이트(가로) | `pg`(위, 버블), `ng`(아래) |
 | `amp(name, x, y, kind="se"|"fd", top="-", value, vcm)` | OTA·연산증폭기 삼각형. `fd`=완전차동 | `inn, inp, in_top, in_bot, out` 또는 `outp, outn` (+`vcm`) |
+| `diode(a, b, name)` | 다이오드, a→b 방향 | — |
+| `ind(a, b, name, value)` | 인덕터 | — |
+| `bjt(name, cx, cy, kind="npn"|"pnp", flip, size)` | BJT. 베이스는 왼쪽. npn: 위=C, pnp: 위=E | `b, top, bot, c, e` |
+| `inverter(x, y, name)`, `gate(kind, x, y, name)` | 인버터, 2입력 and·nand·or·nor | `in, out` / `in1, in2, out` |
+| `iarrow(p, q, name)`, `vmark(a, b, name, side)` | 기존 선 위 전류 화살표, 세로 두 점 사이 전압(+/−) 표시 | — |
 | `block(name, x, y, w, h, pins, sub)` | 하위 셀 상자 | 핀 이름별 끝점 |
 | `rail, supply, gnd, port, label, dot, note, wire` | 전원선, 국소 전원, 접지, 입출력 단자, 노드 이름, 접점, 설명, 선 | — |
 
@@ -81,4 +87,4 @@ s.save("/tmp/cs_amp")        # → cs_amp.svg, cs_amp.png + "겹침 없음" 또�
 ## 하지 않는 것
 
 - 자동 배치·자동 배선은 하지 않습니다. 좌표를 사람이 정해야 예쁘게 나옵니다.
-- 일반 전기 기호(변압기, 계측기, 램프, 퓨즈)는 넣지 않았습니다. 필요하면 `schem.py`에 같은 방식(`parts` 추가 + `bodies`·`segs` 등록 + 라벨)으로 추가하고 `parts.py`에도 한 줄 넣습니다.
+- 비교기는 `amp()`에 이름 CMP를 붙여 씁니다. 일반 전기 기호(변압기, 계측기, 램프, 퓨즈)는 넣지 않았습니다. 필요하면 `schem.py`에 같은 방식(`parts` 추가 + `bodies`·`segs` 등록 + 라벨)으로 추가하고 `parts.py`에도 한 줄 넣습니다.

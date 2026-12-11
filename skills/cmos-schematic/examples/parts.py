@@ -35,6 +35,18 @@ a = s.amp("A1", 60, y, value="OTA")
 a = s.amp("A2", 280, y, kind="fd", value="완전차동", vcm=True)
 s.label(*a["vcm"], "Vcm", "below")
 k = s.block("OTA", 540, y - 50, 120, 100, {"inp": ("left", 30), "inn": ("left", 70), "out": ("right", 50), "ib": ("bottom", 60)}, sub="5T, ×4")
+# row 5: diode, BJTs, inductor, logic, annotations
+y = 700
+s.diode((40, y - 40), (40, y + 40), "D1")
+s.bjt("Q1", 140, y, "npn", size="×1")
+s.bjt("Q2", 290, y, "pnp", size="×8")
+s.ind((420, y - 40), (420, y + 40), "L1", "2 nH")
+inv = s.inverter(540, y, "INV")
+g1 = s.gate("nand", 680, y - 40, "NAND")
+g2 = s.gate("nor", 680, y + 40, "NOR")
+s.wire((860, y - 50), (860, y + 50))
+s.iarrow((860, y - 50), (860, y - 10), "ID")
+s.vmark((860, y + 5), (860, y + 50), "VDS")
 
 if __name__ == "__main__":
     s.save(sys.argv[1] if len(sys.argv) > 1 else "/tmp/parts")
