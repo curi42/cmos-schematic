@@ -97,6 +97,7 @@ class Schematic:
         self.bodies: list[tuple[tuple, str]] = []       # (box, owner) symbol bodies
         self.pts: list[tuple[float, float]] = []
         self._owner = ""
+        self.rails: list[tuple] = []                    # (y, x1, x2, name)
 
     # ---------- primitives ----------
     def _track(self, *pts):
@@ -140,6 +141,7 @@ class Schematic:
         """Horizontal supply line with its name on the left (VDD on top, VSS/GND at the bottom)."""
         self.wire((x1, y), (x2, y), cls="w rail")
         self.text(x1 - 8, y + 5, name, "net", "end")
+        self.rails.append((y, min(x1, x2), max(x1, x2), name))
 
     def port(self, x, y, name, side="left"):
         """Open circle terminal (input/output) with its name outside."""
@@ -555,6 +557,63 @@ class Schematic:
         self.text(x, b[1] + 4, "−", "note", anc)
         self.text(x, (a[1] + b[1]) / 2 + 5, name, "net", anc)
 
+    def ff(self, name, x, y, kind="dff", qb=True, reset=False):
+        """Flip-flop / latch box, top-left (x, y), 60 × 80 (60 × 100 with reset).
+        kind "dff": D flip-flop (clock triangle on the CLK pin), "latch": D latch (EN pin),
+        "sr": SR latch (S, R). qb adds the inverted output Q̄; reset adds an RST pin at the bottom.
+        Returns pins (20 px leads): d|s, clk|en|r, q, qb, rst."""
+        w, h = 60, (100 if reset else 80)   # taller with RST so its name clears Q̄
+        self.parts.append(f'<rect class="w" x="{x:g}" y="{y:g}" width="{w}" height="{h}" rx="3"/>')
+        self.bodies.append(((x, y, x + w, y + h), name))
+        self._track((x, y), (x + w, y + h))
+        left = {"dff": (("d", "D"), ("clk", "")), "latch": (("d", "D"), ("en", "EN")), "sr": (("s", "S"), ("r", "R"))}[kind]
+        t = {}
+        for (key, txt), yy in zip(left, (y + 20, y + 60)):
+            self.wire((x, yy), (x - 20, yy))
+            t[key] = (x - 20, yy)
+            if txt:
+                self.text(x + 6, yy + 5, txt, "note", "start", owner=name)
+        if kind == "dff":
+            yy = y + 60
+            self.parts.append(f'<polyline class="w" points="{x:g},{yy - 7:g} {x + 10:g},{yy:g} {x:g},{yy + 7:g}"/>')
+        outs = [("q", y + 20)] + ([("qb", y + 60)] if qb else [])
+        for key, yy in outs:
+            self.wire((x + w, yy), (x + w + 20, yy))
+            self.text(x + w - 6, yy + 5, "Q", "note", "end", owner=name)
+            if key == "qb":   # overline drawn as a line: combining marks render off-centre in many fonts
+                self.parts.append(f'<line class="w" style="stroke-width:1.2" x1="{x + w - 17:g}" y1="{yy - 8:g}" x2="{x + w - 7:g}" y2="{yy - 8:g}"/>')
+            t[key] = (x + w + 20, yy)
+        if reset:
+            self.wire((x + w / 2, y + h), (x + w / 2, y + h + 20))
+            self.text(x + w / 2, y + h - 6, "RST", "note", "middle", owner=name)
+            t["rst"] = (x + w / 2, y + h + 20)
+        self.text(x + w / 2, y - 8, name, "dname", "middle", owner=name)
+        return t
+
+    def mux(self, name, x, y, n=2, labels=None):
+        """Multiplexer (trapezoid), top-left (x, y), inputs on the left 30 px apart, select at the bottom,
+        output on the right. labels: input names drawn inside (default 0, 1, …).
+        Returns in0..in{n-1}, sel, out (20 px leads)."""
+        w, h = 40, 30 * n + 20
+        pts = [(x, y), (x + w, y + 12), (x + w, y + h - 12), (x, y + h)]
+        self.parts.append('<polygon class="w" points="' + " ".join(f"{a:g},{b:g}" for a, b in pts) + '"/>')
+        self.bodies.append(((x, y, x + w, y + h), name))
+        self._track((x, y), (x + w, y + h))
+        t = {}
+        for i in range(n):
+            yy = y + 25 + 30 * i
+            self.wire((x, yy), (x - 20, yy))
+            self.text(x + 6, yy + 5, (labels or [str(k) for k in range(n)])[i], "note", "start", owner=name)
+            t[f"in{i}"] = (x - 20, yy)
+        sx = x + w / 2
+        sy = y + h - 6                      # bottom edge at the middle
+        self.wire((sx, sy), (sx, y + h + 20))
+        t["sel"] = (sx, y + h + 20)
+        self.wire((x + w, y + h / 2), (x + w + 20, y + h / 2))
+        t["out"] = (x + w + 20, y + h / 2)
+        self.text(sx, y - 8, name, "dname", "middle", owner=name)
+        return t
+
     # ---------- checks and output ----------
     def check(self) -> list[str]:
         """Find labels that overlap each other, cross wires, or sit on a symbol."""
@@ -581,6 +640,14 @@ class Schematic:
                 if _boxes_overlap(b, bb, pad=1.5):
                     out.append(f'글자가 기호 위에 있음: "{s}" ↔ {o}')
                     break
+        # supply rails: every lead that reaches a rail's height must land on the rail itself
+        for ry, rx1, rx2, rname in self.rails:
+            for p, q, o in self.segs:
+                for e in (p, q):
+                    if e[1] == ry and p[0] == q[0] and not (rx1 <= e[0] <= rx2):
+                        out.append(f'{rname} 레일 밖에서 끝난 선: x={e[0]:g} (레일 {rx1:g}~{rx2:g}) → 레일을 늘리세요')
+        if self.rails and any(o == "gnd" for _, o in self.bodies):
+            out.append("레일이 있는데 접지 기호(gnd)도 씀 → 낮은 전위는 VSS/GND 레일 하나로 잇는 것이 원칙")
         return out
 
     def _bounds(self):

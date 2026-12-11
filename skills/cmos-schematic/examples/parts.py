@@ -47,6 +47,14 @@ g2 = s.gate("nor", 680, y + 40, "NOR")
 s.wire((860, y - 50), (860, y + 50))
 s.iarrow((860, y - 50), (860, y - 10), "ID")
 s.vmark((860, y + 5), (860, y + 50), "VDS")
+# row 6: sequential and selection blocks
+y = 850
+s.ff("FF1", 40, y, "dff")
+s.ff("L1", 200, y, "latch", qb=False)
+s.ff("SR1", 360, y, "sr")
+s.ff("FF2", 520, y, "dff", reset=True)
+s.mux("MUX1", 680, y, 2)
+s.mux("MUX2", 820, y - 10, 4)
 
 if __name__ == "__main__":
     s.save(sys.argv[1] if len(sys.argv) > 1 else "/tmp/parts")

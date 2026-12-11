@@ -1,6 +1,6 @@
 {
   "name": "cmos-schematic",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "손으로 배치하는 CMOS 아날로그 회로도를 깔끔한 SVG/PNG로 그린다 (analog-tuner 방식). 라벨 겹침 자동 검사, 예제 갤러리 포함.",
   "author": { "name": "curi42" }
 }
