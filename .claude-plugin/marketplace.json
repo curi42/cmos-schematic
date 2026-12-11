@@ -1,0 +1,11 @@
+{
+  "name": "cmos-schematic-local",
+  "owner": { "name": "curi42" },
+  "plugins": [
+    {
+      "name": "cmos-schematic",
+      "source": "./",
+      "description": "CMOS 아날로그 회로도를 깔끔한 SVG/PNG로 그리는 스킬과 예제 갤러리"
+    }
+  ]
+}

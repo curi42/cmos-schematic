@@ -1,0 +1,22 @@
+# cmos-schematic
+
+CMOS·아날로그 IC 회로도를 깔끔한 SVG/PNG로 그리는 Claude Code 플러그인입니다 (analog-tuner 뷰어 스타일).
+좌표를 직접 정해 기호를 놓고, 저장할 때 글자 겹침을 자동으로 검사합니다.
+
+- 라이브러리: `skills/cmos-schematic/scripts/schem.py` (Python 표준 라이브러리 + PNG용 Chrome)
+- 규칙: `skills/cmos-schematic/SKILL.md` (배치 규칙, 계층 규칙, 마무리 확인)
+- 예제: `skills/cmos-schematic/examples/` → 결과 그림은 `gallery/`
+
+| | |
+|---|---|
+| ![](gallery/ota2s.png) | ![](gallery/folded_cascode.png) |
+| ![](gallery/inamp.png) | ![](gallery/parts.png) |
+
+## 설치
+
+```bash
+claude plugin marketplace add ~/00_CLAUDE/03_SKILL/cmos-schematic
+claude plugin install cmos-schematic@cmos-schematic-local
+```
+
+예제 다시 그리기: `for f in skills/cmos-schematic/examples/*.py; do python3 $f gallery/$(basename $f .py); done`
