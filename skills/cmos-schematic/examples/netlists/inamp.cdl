@@ -1,0 +1,14 @@
+* Instrumentation amplifier, top level: three ota2s cells (defined in ota2s.cdl) + resistors.
+* Written by hand for examples/inamp.py (hierarchical netlist check).
+.subckt inamp vin1 vin2 vout ibias vdd vss
+XA1 vin1 p1 ibias o1 vdd vss ota2s
+XA2 vin2 p2 ibias o2 vdd vss ota2s
+XA3 n4 n3 ibias vout vdd vss ota2s
+RRg p1 p2 2k
+RR1 p1 o1 10k
+RR2 p2 o2 10k
+RR3 o1 n3 10k
+RR4 n3 vout 10k
+RR5 o2 n4 10k
+RR6 n4 vss 10k
+.ends

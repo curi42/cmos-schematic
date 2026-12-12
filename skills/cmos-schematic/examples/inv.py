@@ -9,8 +9,8 @@ from schem import Schematic  # noqa: E402
 
 s = Schematic("인버터")
 VDD, VSS = 40, 290
-mp = s.mos("M2", 230, 110, "pmos", size="2/0.13 µm", body="VDD")
-mn = s.mos("M1", 230, 230, "nmos", size="1/0.13 µm", body="VSS")
+mp = s.mos("M2", 230, 110, "pmos", w=2, l=0.13, body="VDD")
+mn = s.mos("M1", 230, 230, "nmos", w=1, l=0.13, body="VSS")
 s.wire(mp["top"], (250, VDD))
 s.wire(mn["bot"], (250, VSS))
 # input: one vertical wire joins both gates, the input comes in at a T

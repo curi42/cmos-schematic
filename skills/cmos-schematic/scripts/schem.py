@@ -130,6 +130,39 @@ def _seg_cross(p, q, r, t):
     return None
 
 
+def _overlap_len(p, q, a, b):
+    """Length over which segment pq runs along segment ab (both axis-aligned or collinear)."""
+    if not (_on_seg(a, p, q) or _on_seg(b, p, q) or _on_seg(p, a, b) or _on_seg(q, a, b)):
+        return 0.0
+    if not (_on_seg(p, a, b) or abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 1e-6):
+        return 0.0
+    if not (abs((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])) < 1e-6):
+        return 0.0
+    L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1
+    ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+    t = sorted(((p[0] - a[0]) * ux + (p[1] - a[1]) * uy, (q[0] - a[0]) * ux + (q[1] - a[1]) * uy))
+    return max(0.0, min(t[1], L) - max(t[0], 0.0))
+
+
+def _in_poly(pt, poly):
+    x, y = pt
+    inside = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if _on_seg(pt, (x1, y1), (x2, y2)):
+            return False                      # on the outline is not inside
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
+
+
+def _seg_in_poly(p, q, poly):
+    """True if segment pq passes through the inside of polygon poly."""
+    edges = list(zip(poly, poly[1:] + poly[:1]))
+    if any(_seg_cross(p, q, a, b) for a, b in edges):
+        return True
+    return any(_in_poly(((1 - f) * p[0] + f * q[0], (1 - f) * p[1] + f * q[1]), poly) for f in (0.02, 0.5, 0.98))
+
+
 def _xy(p):
     return f"({p[0]:g}, {p[1]:g})"
 
@@ -195,6 +228,7 @@ class Schematic:
         self._dev_depth = 0
         self._auto = 0
         self._netmap = {}                               # schematic net -> netlist net (after LVS)
+        self.shapes = {}                                # owner -> outline polygon (non-rectangular symbols)
 
     # ---------- primitives ----------
     def _track(self, *pts):
@@ -295,7 +329,7 @@ class Schematic:
     # ---------- devices ----------
     @_device("M")
     def mos(self, name, cx, cy, kind="nmos", flip=False, size="", label_side=None, bulk=None,
-            body=None, ext=False):
+            body=None, ext=False, w=None, l=None, nf=None, m=None):
         """MOSFET. Gate faces left (right if flip=True).
         Returns terminals: g, top, bot (and d, s). nmos: top = drain, bot = source.
         pmos: top = source, bot = drain. Leads end 40 px above/below cy, 20 px beside the channel.
@@ -303,7 +337,11 @@ class Schematic:
         bulk: None (3-terminal, body implied), "s" (body tied to source, drawn),
         "out" (4-terminal: separate body lead, returned as "b", 30 px from the channel).
         body: net name of the body when it is not drawn (bulk=None), e.g. "VDD" or "tail";
-        used only by the netlist comparison. ext=True: test-bench part, not in the netlist."""
+        used only by the netlist comparison. ext=True: test-bench part, not in the netlist.
+        w, l (µm), nf, m: sizes as numbers. The size text is made from them (unless size is
+        given) and the netlist comparison checks them against the netlist's w/l/nf(ng)/m."""
+        if not size and w is not None and l is not None:
+            size = f"{w:g}/{l:g} µm" + (f"\n{nf:g}핑거" if nf else "") + (f" ×{m:g}" if m else "")
         s = -1 if flip else 1
         g = []
         ch = cx
@@ -498,16 +536,19 @@ class Schematic:
         return {"pg": (x, y - 30), "ng": (x, y + 30)}
 
     @_device("X")
-    def amp(self, name, x, y, kind="se", top="-", value="", vcm=False, size=80):
+    def amp(self, name, x, y, kind="se", top="-", value="", vcm=False, size=80, cell=None, conn=None):
         """Op amp / OTA triangle pointing right. (x, y) = middle of the flat input side.
         kind "se": one output; "fd": fully differential (two outputs, optional vcm pin at the bottom).
         top: sign of the upper input ("-" or "+"). Name sits inside, value (gain, cell name) above.
         Returns inputs "inn", "inp" (20 px leads), "in_top", "in_bot", and "out" or "outp", "outn"
-        (plus "vcm"). Output leads end 20 px right of the tip."""
+        (plus "vcm"). Output leads end 20 px right of the tip.
+        cell: subcircuit name for the netlist check (pins compared by name: inp, inn, out / outp,
+        outn, vcm); conn: {"cell pin": "net name"} for pins not drawn (e.g. {"vdd": "VDD"})."""
         W = size
         H = size if kind == "se" else size * 1.25
         h = H / 2
         tri = [(x, y - h), (x + W, y), (x, y + h)]
+        self.shapes[name] = tri
         self.parts.append('<polygon class="w" points="' + " ".join(f"{px:g},{py:g}" for px, py in tri) + '"/>')
         self.bodies.append(((x, y - h, x + W, y + h), name))
         self._track((x, y - h), (x + W, y + h))
@@ -540,10 +581,11 @@ class Schematic:
         return t
 
     @_device("X")
-    def block(self, name, x, y, w, h, pins=None, sub=""):
+    def block(self, name, x, y, w, h, pins=None, sub="", cell=None, conn=None):
         """Sub-circuit box (top-left x, y). pins: {"pin": (side, offset)} with side left|right|top|bottom
         and offset along that side from the top/left corner. Each pin gets a 20 px lead and a small name
-        inside the box. Returns the lead end points. Use it for a repeated cell drawn once elsewhere."""
+        inside the box. Returns the lead end points. Use it for a repeated cell drawn once elsewhere.
+        cell / conn: as in amp() — pin names must match the subcircuit's pin names."""
         self.parts.append(f'<rect class="w" x="{x:g}" y="{y:g}" width="{w:g}" height="{h:g}" rx="6"/>')
         self.bodies.append(((x, y, x + w, y + h), name))
         self._track((x, y), (x + w, y + h))
@@ -639,6 +681,7 @@ class Schematic:
     def inverter(self, x, y, name=""):
         """Inverter pointing right; (x, y) = middle of its input side. Returns in (x - 20), out (x + 60)."""
         self.parts.append(f'<polygon class="w" points="{x},{y - 15} {x + 26},{y} {x},{y + 15}"/>')
+        self.shapes[name or "INV"] = [(x, y - 15), (x + 26, y), (x, y + 15)]
         self.parts.append(f'<circle class="bubble" cx="{x + 30:g}" cy="{y:g}" r="4"/>')
         self.wire((x - 20, y), (x, y)); self.wire((x + 34, y), (x + 60, y))
         self.bodies.append(((x, y - 15, x + 34, y + 15), name or "INV"))
@@ -738,6 +781,7 @@ class Schematic:
         Returns in0..in{n-1}, sel, out (20 px leads)."""
         w, h = 40, 20 * n + 20
         pts = [(x, y), (x + w, y + 12), (x + w, y + h - 12), (x, y + h)]
+        self.shapes[name] = pts
         self.parts.append('<polygon class="w" points="' + " ".join(f"{a:g},{b:g}" for a, b in pts) + '"/>')
         self.bodies.append(((x, y, x + w, y + h), name))
         self._track((x, y), (x + w, y + h))
@@ -776,27 +820,48 @@ class Schematic:
         else:
             pins = {k: v for k, v in (res or {}).items() if k not in ("in_top", "in_bot")}
         dev = {"name": name, "typ": typ, "kind": A.get("kind"), "pins": pins, "ext": A.get("ext", False),
-               "body": A.get("body"), "bulk": A.get("bulk")}
+               "body": A.get("body"), "bulk": A.get("bulk"), "arrow": A.get("arrow"),
+               "cell": A.get("cell"), "conn": A.get("conn") or {},
+               "w": A.get("w"), "l": A.get("l"), "nf": A.get("nf"), "m": A.get("m"), "leads": []}
+        if typ == "X" and dev["cell"] is None:
+            dev["kind"] = None
         self.devs.append(dev)
-        dev["leads"] = []
         for r in self._refs[rstart:]:
             if r["kind"] == "lead":
                 r["dev"] = dev
                 term = next((t for t, xy in pins.items() if any(_same(xy, p) for p in r["pts"])), None)
                 if term is not None:
                     dev["leads"] += [(p, q, term) for p, q in zip(r["pts"], r["pts"][1:])]
+        # leads drawn as raw SVG (MOS, BJT): pin -> inside of the symbol
+        if typ in ("M", "Q"):
+            g = pins["g"] if typ == "M" else pins["b"]
+            cy = g[1]
+            sgn = 1 if pins[("d" if typ == "M" else "c")][0] > g[0] else -1
+            for t in (("d", "s") if typ == "M" else ("c", "e")):
+                x, y = pins[t]
+                stop = 14 if typ == "M" else 20
+                dev["leads"].append(((x, y), (x, cy + (stop if y > cy else -stop)), t))
+            if typ == "M":
+                glen = 12 if dev["kind"] == "pmos" else 22
+                dev["leads"].append((g, (g[0] + glen * sgn, cy), "g"))
+                if "b" in pins:
+                    b = pins["b"]
+                    dev["leads"].append((b, (b[0] - 10 * sgn, cy), "b"))
+            else:
+                dev["leads"].append((g, (g[0] + 30 * sgn, cy), "b"))
         if not auto:
             inner = "".join(self.parts[start:])
             self.parts[start:] = [f'<g class="dev" data-dev="{html.escape(name)}">{inner}</g>']
 
     def _connect(self):
-        """Extract nets from the geometry. Returns a dict with the union-find result."""
-        segs = []                                   # (p, q, wire index)
+        """Extract nets from the geometry. Nodes are wire segments then points (pins, ports,
+        labels, gnd/supply tags, dots); edges say which nodes touch. Returns a dict."""
+        segs, first_seg = [], {}
         for wi, w in enumerate(self.wires):
             for p, q in zip(w["pts"], w["pts"][1:]):
                 if not _same(p, q):
+                    first_seg.setdefault(wi, len(segs))
                     segs.append((p, q, wi))
-        # point items: (xy, kind, info)
         pts = []
         for di, d in enumerate(self.devs):
             for t, xy in d["pins"].items():
@@ -806,55 +871,50 @@ class Schematic:
         pts += [(xy, "tag", n) for xy, n in self.tags]
         pts += [(xy, "dot", None) for xy in self.dots]
         nS = len(segs)
-        uf = _UF(nS + len(pts) + len(self.wires))
-        W0 = nS + len(pts)                          # node per wire polyline
-        for i, (p, q, wi) in enumerate(segs):
-            uf.union(i, W0 + wi)
+        edges = []
         for i in range(nS):
             p, q, _ = segs[i]
             for j in range(i + 1, nS):
                 r, t, _ = segs[j]
                 if _on_seg(p, r, t) or _on_seg(q, r, t) or _on_seg(r, p, q) or _on_seg(t, p, q):
-                    uf.union(i, j)
+                    edges.append((i, j))
         on = [[i for i, (p, q, _) in enumerate(segs) if _on_seg(xy, p, q)] for xy, _, _ in pts]
         pin_node = {info: nS + k for k, (xy, kind, info) in enumerate(pts) if kind == "pin"}
-        on_lead = [[]] * len(pts)
+        on_lead = [[] for _ in pts]
         for k, (xy, kind, _) in enumerate(pts):
             if kind in ("label", "port", "tag") and not on[k]:
                 on_lead[k] = [pin_node[(di, t)] for di, d in enumerate(self.devs)
                               for p, q, t in d["leads"] if _on_seg(xy, p, q)]
-                for node in on_lead[k]:
-                    uf.union(nS + k, node)
-        for k, (xy, kind, _) in enumerate(pts):
-            for i in on[k]:
-                uf.union(nS + k, i)
+            edges += [(nS + k, n) for n in on_lead[k]]
+            edges += [(nS + k, i) for i in on[k]]
             for k2 in range(k + 1, len(pts)):
                 if _same(xy, pts[k2][0]) and "dot" not in (kind, pts[k2][1]):
-                    uf.union(nS + k, nS + k2)
+                    edges.append((nS + k, nS + k2))
         # names: ports, rails, gnd/supply, labels, wire net= ; same name (case-insensitive) = same net
-        named = []                                  # (priority, name, node)
+        named = []
         for k, (xy, kind, info) in enumerate(pts):
             if kind in ("port", "label", "tag"):
                 named.append(({"port": 0, "tag": 2, "label": 3}[kind], info, nS + k))
         for wi, w in enumerate(self.wires):
-            if w["rail"]:
-                named.append((1, w["rail"], W0 + wi))
-            if w["net"]:
-                named.append((4, w["net"], W0 + wi))
-        first = {}
+            if wi in first_seg:
+                if w["rail"]:
+                    named.append((1, w["rail"], first_seg[wi]))
+                if w["net"]:
+                    named.append((4, w["net"], first_seg[wi]))
+        hub = {}                                     # one virtual node per name
         for _, n, node in named:
-            key = n.lower()
-            if key in first:
-                uf.union(first[key], node)
-            else:
-                first[key] = node
+            h = hub.setdefault(n.lower(), nS + len(pts) + len(hub))
+            edges.append((h, node))
+        uf = _UF(nS + len(pts) + len(hub))
+        for a, b in edges:
+            uf.union(a, b)
         names = {}
         for pri, n, node in sorted(named, key=lambda t: t[0]):
             lst = names.setdefault(uf.find(node), [])
             if n.lower() not in [m.lower() for m in lst]:
                 lst.append(n)
         netname, k = {}, 0
-        roots = sorted({uf.find(i) for i in range(uf.p.__len__())})
+        roots = sorted({uf.find(i) for i in range(nS + len(pts) + len(hub))})
         for r in roots:
             if r in names:
                 netname[r] = names[r][0]
@@ -865,54 +925,169 @@ class Schematic:
                 while f"n{k}" in used:
                     k += 1
                 netname[r] = f"n{k}"
-        return {"segs": segs, "pts": pts, "on": on, "on_lead": on_lead, "uf": uf, "nS": nS, "W0": W0,
-                "names": names, "netname": netname}
+        return {"segs": segs, "pts": pts, "on": on, "on_lead": on_lead, "uf": uf, "nS": nS,
+                "first_seg": first_seg, "edges": edges, "names": names, "netname": netname,
+                "pin_node": pin_node}
 
     def _net_of(self, C, node):
         return C["netname"][C["uf"].find(node)]
+
+    def _named_nets(self, C):
+        return {C["netname"][r] for r in C["names"]}
+
+    def _dev_terms(self, C):
+        """{device index: {role: (net, node)}}. Roles: MOS d g s b, BJT c b e, diode a c,
+        I/V sources p n (current p → n inside / + at p), other 2-terminals 1 2, cells: pin names.
+        node is the pin's graph node (None for body=/conn= names that have no drawing)."""
+        lower = {}
+        for r, lst in C["names"].items():
+            for n in lst:
+                lower[n.lower()] = C["netname"][r]
+        res = {}
+        for di, d in enumerate(self.devs):
+            t = {}
+            for pin in d["pins"]:
+                node = C["pin_node"][(di, pin)]
+                t[pin] = (self._net_of(C, node), node)
+            if d["typ"] == "M" and "b" not in t:
+                if d["bulk"] == "s":
+                    t["b"] = t["s"]
+                elif d["body"]:
+                    t["b"] = (lower.get(d["body"].lower(), "?" + d["body"]), None)
+            elif d["typ"] == "I":
+                a, b = d["pins"]["1"], d["pins"]["2"]
+                down_ab = b[1] > a[1] if a[0] == b[0] else b[0] > a[0]
+                fwd = (d["arrow"] != "up") == down_ab
+                t = {"p": t["1"] if fwd else t["2"], "n": t["2"] if fwd else t["1"]}
+            elif d["typ"] == "V":
+                a, b = d["pins"]["1"], d["pins"]["2"]
+                up_a = a[1] < b[1] if a[0] == b[0] else a[0] < b[0]
+                t = {"p": t["1"] if up_a else t["2"], "n": t["2"] if up_a else t["1"]}
+            elif d["typ"] == "X":
+                t = {k.lower(): v for k, v in t.items()}
+                for k, v in d["conn"].items():
+                    t[k.lower()] = (lower.get(v.lower(), v), None)
+            res[di] = t
+        return res
 
     def nets(self) -> dict:
         """{net name: ["M1.d", "M3.d", ...]} from the drawing (handy for debugging)."""
         C = self._connect()
         out = {}
-        for k, (xy, kind, info) in enumerate(C["pts"]):
-            if kind == "pin":
-                d = self.devs[info[0]]
-                out.setdefault(self._net_of(C, C["nS"] + k), []).append(f'{d["name"]}.{info[1]}')
+        for di, t in self._dev_terms(C).items():
+            for role, (net, _) in t.items():
+                out.setdefault(net, []).append(f'{self.devs[di]["name"]}.{role}')
         return out
-
-    def _dev_nets(self, C):
-        """{device index: {terminal: net}} plus the MOS body rule (bulk="s" -> source net, body=...)."""
-        res = {}
-        lower = {}
-        for r, lst in C["names"].items():
-            for n in lst:
-                lower[n.lower()] = C["netname"][r]
-        for k, (xy, kind, info) in enumerate(C["pts"]):
-            if kind == "pin":
-                res.setdefault(info[0], {})[info[1]] = self._net_of(C, C["nS"] + k)
-        for di, d in enumerate(self.devs):
-            if d["typ"] == "M" and "b" not in d["pins"]:
-                t = res.setdefault(di, {})
-                if d["bulk"] == "s":
-                    t["b"] = t.get("s")
-                elif d["body"]:
-                    t["b"] = lower.get(d["body"].lower(), "?" + d["body"])
-        return res
 
     def to_spice(self, subckt="top") -> str:
         """The drawing as a SPICE-like netlist (to read the extracted connectivity)."""
         C = self._connect()
-        dn = self._dev_nets(C)
-        order = {"M": "dgsb", "Q": "cbe", "D": "ac"}
+        T = self._dev_terms(C)
+        order = {"M": "dgsb", "Q": "cbe", "D": "ac", "I": ["p", "n"], "V": ["p", "n"]}
         lines = [f".subckt {subckt} " + " ".join(sorted({n for xy, n in self.ports}))]
         for di, d in enumerate(self.devs):
-            t = dn.get(di, {})
-            keys = list(order.get(d["typ"], "")) or [k for k in d["pins"]]
-            nets = " ".join(t.get(k, "?") for k in keys)
-            model = d["kind"] or d["typ"]
-            lines.append(f'{d["name"]} {nets} {model}' + ("  * ext" if d["ext"] else ""))
+            t = T.get(di, {})
+            keys = list(order.get(d["typ"], "")) or list(t)
+            nets = " ".join(t[k][0] if k in t else "?" for k in keys)
+            model = d.get("cell") or d["kind"] or d["typ"]
+            prm = "".join(f" {k}={d[k]:g}" for k in ("w", "l", "nf", "m") if d.get(k) is not None)
+            lines.append(f'{d["name"]} {nets} {model}{prm}' + ("  * ext" if d["ext"] else ""))
         return "\n".join(lines + [".ends"])
+
+    # ---------- localisation helpers (for messages) ----------
+    def _net_geom(self, C, net):
+        """Points and segments of a drawing net (for 'nearest point' hints)."""
+        P, S = [], []
+        for i, (p, q, _) in enumerate(C["segs"]):
+            if self._net_of(C, i) == net:
+                S.append((p, q))
+                P += [p, q]
+        for k, (xy, kind, _) in enumerate(C["pts"]):
+            if kind != "dot" and self._net_of(C, C["nS"] + k) == net:
+                P.append(xy)
+        return P, S
+
+    def _nearest(self, C, net_a, net_b):
+        """Closest pair of points between two drawing nets: (pa, pb, distance) or None."""
+        Pa, Sa = self._net_geom(C, net_a)
+        Pb, Sb = self._net_geom(C, net_b)
+        best = None
+        for P, S, flip in ((Pa, Sb, False), (Pb, Sa, True)):
+            for p in P:
+                for q in [x for s in S for x in s] + (Pb if not flip else Pa):
+                    dd = math.hypot(p[0] - q[0], p[1] - q[1])
+                    if best is None or dd < best[2]:
+                        best = (q, p, dd) if flip else (p, q, dd)
+                for a, b in S:
+                    L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2
+                    if not L2:
+                        continue
+                    u = max(0.0, min(1.0, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L2))
+                    q = (round(a[0] + u * (b[0] - a[0]), 1), round(a[1] + u * (b[1] - a[1]), 1))
+                    dd = math.hypot(p[0] - q[0], p[1] - q[1])
+                    if best is None or dd < best[2]:
+                        best = (q, p, dd) if flip else (p, q, dd)
+        return best
+
+    def _cuts(self, C, bad_nodes, good_nodes):
+        """Elements (wire segments, labels, ports, tags, dots) whose removal separates the
+        bad terminals from the good ones inside one drawing net. Returns descriptions."""
+        bad = [n for n in bad_nodes if n is not None]
+        good = set(n for n in good_nodes if n is not None)
+        if not bad or not good:
+            return []
+        root = C["uf"].find(bad[0])
+        members = [i for i in range(len(C["uf"].p)) if C["uf"].find(i) == root]
+        adj = {i: [] for i in members}
+        for a, b in C["edges"]:
+            if a in adj and b in adj:
+                adj[a].append(b)
+                adj[b].append(a)
+        nS = C["nS"]
+
+        def separated(removed):
+            seen, stack = {removed}, [n for n in bad if n != removed]
+            seen.update(stack)
+            while stack:
+                n = stack.pop()
+                if n in good:
+                    return False
+                for m in adj[n]:
+                    if m not in seen:
+                        seen.add(m)
+                        stack.append(m)
+            return True
+
+        found = []
+        for n in members:
+            if n in good or n in bad or n >= nS + len(C["pts"]):
+                continue
+            if n < nS or C["pts"][n - nS][1] in ("label", "port", "tag", "dot"):
+                if separated(n):
+                    found.append(n)
+        bxy = [C["pts"][n - nS][0] for n in bad if n >= nS]
+
+        def dist(n):
+            if n < nS:
+                p, q, _ = C["segs"][n]
+                c = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            else:
+                c = C["pts"][n - nS][0]
+            return min((math.hypot(c[0] - b[0], c[1] - b[1]) for b in bxy), default=0)
+        # names first (a wrong label is the usual short), then the wire nearest the wrong pins
+        found.sort(key=lambda n: (0 if n >= nS and C["pts"][n - nS][1] != "dot" else 1, dist(n)))
+        out = []
+        if found and found[0] >= nS and C["pts"][found[0] - nS][1] != "dot":
+            found = found[:1]        # a name link: the one nearest the wrong pins is the suspect
+        for n in found[:2]:
+            if n < nS:
+                p, q, _ = C["segs"][n]
+                out.append(f"선 {_xy(p)}→{_xy(q)}")
+            else:
+                xy, kind, info = C["pts"][n - nS]
+                out.append({"label": f'이름표 "{info}" {_xy(xy)}', "port": f'port "{info}" {_xy(xy)}',
+                            "tag": f'"{info}" 기호 {_xy(xy)}', "dot": f"점 {_xy(xy)}"}[kind])
+        return out
 
     def check_rules(self) -> List[str]:
         """Drawing rules that decide whether a schematic reads correctly."""
@@ -1000,9 +1175,10 @@ class Schematic:
                 out.append(f'[규칙] 선에 안 붙은 {kind}: "{info}" {_xy(xy)} → 선 위의 점을 가리키게 하세요')
             elif kind == "dot":
                 out.append(f"[규칙] 선 위에 있지 않은 점: {_xy(xy)}")
-        # 6. wires through a symbol body
+        # 6. wires through a symbol (its real outline when known) or along a device lead
         pins_of = {d["name"]: list(d["pins"].values()) for d in self.devs}
         for p, q, wi in segs:
+            hit = set()
             for box, owner in self.bodies:
                 pp, qq = p, q
                 L = math.hypot(q[0] - p[0], q[1] - p[1]) or 1
@@ -1012,8 +1188,17 @@ class Schematic:
                     pp = (p[0] + ux * 2, p[1] + uy * 2)
                 if any(_same(q, x) for x in own):
                     qq = (q[0] - ux * 2, q[1] - uy * 2)
-                if _seg_hits_box(pp, qq, box, pad=1.5):
+                poly = self.shapes.get(owner)
+                crosses = _seg_in_poly(pp, qq, poly) if poly else _seg_hits_box(pp, qq, box, pad=1.5)
+                if crosses and owner not in hit:
+                    hit.add(owner)
                     out.append(f"[규칙] 선이 기호를 가로지름: {_xy(p)}→{_xy(q)} ↔ {owner}")
+            for d in self.devs:
+                for a, b, t in d["leads"]:
+                    if d["name"] not in hit and _overlap_len(p, q, a, b) > 1:
+                        hit.add(d["name"])
+                        out.append(f'[규칙] 선이 {d["name"]}.{t} 리드 위에 겹쳐 지나감: {_xy(p)}→{_xy(q)} '
+                                   f"→ 단자 끝({_xy(a)})에서 시작하세요")
         # 7. one net, several names; duplicate device names; explicit wire net names
         for r, lst in C["names"].items():
             if len(lst) > 1:
@@ -1022,122 +1207,228 @@ class Schematic:
         for d in self.devs:
             cnt[d["name"]] = cnt.get(d["name"], 0) + 1
         out += [f"[규칙] 같은 이름의 소자가 {c}개: {n}" for n, c in cnt.items() if c > 1]
-        dn = self._dev_nets(C)
+        T = self._dev_terms(C)
         for di, d in enumerate(self.devs):
-            b = dn.get(di, {}).get("b", "")
+            b = T.get(di, {}).get("b", ("", None))[0]
             if b and b.startswith("?"):
                 out.append(f'[규칙] {d["name"]}의 body="{b[1:]}" 넷이 그림에 없습니다 (port·rail·label 이름과 맞추세요)')
         return out
 
     def check_netlist(self, netlist, subckt=None, verbose=True) -> List[str]:
         """Compare the drawing's connectivity with a SPICE/CDL netlist (schematic-level LVS).
-        Devices are matched by name (CDL "MM6"/"XM6" = drawn "M6"), terminals by role
-        (MOS d/g/s/b, BJT c/b/e, diode a/c; d↔s and two-terminal ends may be swapped).
-        Net names may differ: only the connection structure must match. Netlist devices whose
-        terminals all sit on one net (dummies) are ignored, and so are drawn parts with ext=True."""
-        pins, cdevs = _read_netlist(netlist, subckt)
+        netlist: a path or a list of paths (cell definitions may live in other files).
+        Devices pair up by name (CDL "MM6"/"XM6" = drawn "M6"); the rest by connection structure.
+        Terminals compare by role (MOS d/g/s/b, BJT c/b/e, diode a/c, sources +/−, cells by pin
+        name); d↔s and the two ends of R/C/L may swap. Net names may differ: nets pair up by the
+        terminals they share (majority), and every terminal on the wrong net is reported once per
+        net with where to look. Netlist dummies (all terminals on one net) and ext=True parts
+        are ignored. MOS w/l/nf/m given as numbers are compared with the netlist (1 %)."""
+        top_pins, cdevs, defs = _read_netlist(netlist, subckt)
         C = self._connect()
-        dn = self._dev_nets(C)
+        T = self._dev_terms(C)
+        named = self._named_nets(C) | {n for t in T.values() for n, node in t.values()
+                                       if node is None and not n.startswith("?")}   # conn= names
         out, info = [], []
         cdevs = [d for d in cdevs if not (len(d["nets"]) > 1 and len(set(d["nets"])) == 1)]
+        for d in cdevs:
+            d["roles"] = _cdl_roles(d, defs)
+            if d["typ"] == "X" and d["roles"] is None:
+                out.append(f'[넷리스트] {d["name"]}: 셀 {d["kind"]}의 .subckt 정의가 없어 핀을 알 수 없음 '
+                           f'(정의가 든 파일도 netlist=[...]로 주세요)')
+                d["roles"] = {str(i + 1): n for i, n in enumerate(d["nets"])}
+        sdevs = []
+        for di, d in enumerate(self.devs):
+            if d["ext"]:
+                continue
+            if d["typ"] in ("T", "S") or (d["typ"] == "X" and not d["cell"]):
+                info.append(f'{d["name"]}: 기호 수준 소자라 넷리스트 비교에서 뺌 (셀이면 cell="이름")')
+                continue
+            sdevs.append(di)
+        # 1. pair devices by name, then by structure
         ckey = {}
         for d in cdevs:
             for k in _name_keys(d["name"]):
                 ckey.setdefault(k, d)
-        used, pairs = set(), []
-        skipped_body = []
-        for di, d in enumerate(self.devs):
-            if d["ext"]:
-                continue
-            if d["typ"] in ("X", "T", "S"):
-                info.append(f'{d["name"]}: 기호 수준 소자(셀·스위치)라 넷리스트 비교에서 뺌')
-                continue
-            c = ckey.get(d["name"].upper())
-            if c is None or id(c) in used:
-                out.append(f'[넷리스트] 그림의 {d["name"]}이(가) 넷리스트에 없음'
-                           f' (테스트용 소자면 ext=True)')
-                continue
-            used.add(id(c))
-            if c["typ"] != d["typ"] and not ({c["typ"], d["typ"]} <= {"I", "V", "G"}):
-                out.append(f'[넷리스트] {d["name"]}: 소자 종류가 다름 (그림 {d["typ"]}, 넷리스트 {c["typ"]})')
-                continue
-            if d["typ"] in ("M", "Q") and c["kind"] and d["kind"] and c["kind"] != d["kind"]:
-                out.append(f'[넷리스트] {d["name"]}: 그림은 {d["kind"]}, 넷리스트는 {c["kind"]}')
-            t = dn.get(di, {})
-            if d["typ"] == "M":
-                fixed = [("g", 1)] + ([("b", 3)] if t.get("b") else [])
-                if not t.get("b"):
-                    skipped_body.append(d["name"])
-                sym = [(("d", 0), ("s", 2))]
-            elif d["typ"] == "Q":
-                fixed, sym = [("c", 0), ("b", 1), ("e", 2)], []
-            elif d["typ"] == "D":
-                fixed, sym = [("a", 0), ("c", 1)], []
-            else:
-                fixed, sym = [], [(("1", 0), ("2", 1))]
-            pairs.append((d["name"], t, c, fixed, sym))
+        pair, used = {}, set()
+        for di in sdevs:
+            c = ckey.get(self.devs[di]["name"].upper())
+            if c is not None and id(c) not in used:
+                pair[di] = c
+                used.add(id(c))
+        rest_s = [di for di in sdevs if di not in pair]
+        rest_c = [c for c in cdevs if id(c) not in used]
+        if rest_s and rest_c:
+            extra = _match_structure(self, T, sdevs, pair, cdevs, rest_s, rest_c)
+            if extra:
+                info.append("이름이 달라 연결 구조로 짝지음: " + ", ".join(
+                    f'{self.devs[di]["name"]}↔{c["name"]}' for di, c in extra))
+            for di, c in extra:
+                pair[di] = c
+                used.add(id(c))
+        for di in sdevs:
+            if di not in pair:
+                out.append(f'[넷리스트] 그림의 {self.devs[di]["name"]}이(가) 넷리스트에 없음 '
+                           f'(이름·연결이 맞는 짝 없음. 테스트용 소자면 ext=True)')
         for c in cdevs:
             if id(c) not in used:
-                out.append(f'[넷리스트] 넷리스트의 {c["name"]}({c["typ"]})이(가) 그림에 없음')
-        # net correspondence: drawing net <-> netlist net must be one-to-one
-        s2c, c2s = {}, {}
+                out.append(f'[넷리스트] 넷리스트의 {c["name"]}({c["typ"]} {c["kind"] or ""})이(가) 그림에 없음')
+        base_out, base_info = list(out), list(info)
 
-        def bind(dev, term, sn, cn):
-            if sn is None:
-                out.append(f"[넷리스트] {dev}.{term}: 그림에서 연결 안 됨 (넷리스트에서는 {cn})")
-                return
-            a, b = s2c.get(sn), c2s.get(cn)
-            if a is None and b is None:
-                s2c[sn], c2s[cn] = (cn, f"{dev}.{term}"), (sn, f"{dev}.{term}")
-            elif a is not None and a[0] != cn:
-                out.append(f"[넷리스트] {dev}.{term}: 그림에서는 {a[1]}와 같은 넷({sn})인데, 넷리스트에서는 "
-                           f"{cn} ≠ {a[0]} → 그림에서 이어지면 안 되는 선이 이어졌습니다")
-            elif b is not None and b[0] != sn:
-                out.append(f"[넷리스트] {dev}.{term}: 넷리스트에서는 {b[1]}와 같은 넷({cn})인데, 그림에서는 "
-                           f"{sn} ≠ {b[0]} → 그림에서 선이 끊겼거나 이름표가 빠졌습니다")
+        def compare(pair):
+            out, info = [], []
+            # 2. device kind, parameters
+            items = []
+            skipped_body = []
+            for di, c in sorted(pair.items()):
+                d, t = self.devs[di], T[di]
+                name = d["name"]
+                if c["typ"] != d["typ"]:
+                    out.append(f'[넷리스트] {name}: 소자 종류가 다름 (그림 {d["typ"]}, 넷리스트 {c["typ"]} {c["name"]})')
+                    continue
+                ck, sk = (c["kind"] or "").lower(), (d["cell"] if d["typ"] == "X" else d["kind"]) or ""
+                if ck and sk and ck != sk.lower():
+                    out.append(f'[넷리스트] {name}: 그림은 {sk}, 넷리스트는 {c["kind"]}')
+                if d["typ"] == "M":
+                    out += _param_diff(name, d, c["params"])
+                croles = c["roles"]
+                if d["typ"] == "M" and "b" not in t:
+                    skipped_body.append(name)
+                if d["typ"] == "X":
+                    for r in croles:
+                        if r not in t:
+                            out.append(f"[넷리스트] {name}: 셀 핀 {r}이(가) 그림에 없음 "
+                                       f'(그리지 않은 핀은 conn={{"{r}": "넷 이름"}})')
+                    for r in t:
+                        if r not in croles:
+                            out.append(f'[넷리스트] {name}: 그림의 핀 {r}이(가) 셀 {c["kind"]}에 없음')
+                roles = [r for r in croles if r in t]
+                sym = {"M": [("d", "s")], "R": [("1", "2")], "C": [("1", "2")], "L": [("1", "2")],
+                       "G": [("1", "2")], "I": [("p", "n")], "V": [("p", "n")]}.get(d["typ"], [])
+                sym = [g for g in sym if g[0] in roles and g[1] in roles]
+                fixed = [r for r in roles if not any(r in g for g in sym)]
+                items.append((name, d["typ"], t, croles, fixed, sym))
+            # 3. orientation of swappable pairs, then one-to-one net pairing by majority
+            votes = {}
 
-        def fits(sn, cn):
-            a, b = s2c.get(sn), c2s.get(cn)
-            return (a is None or a[0] == cn) and (b is None or b[0] == sn)
+            def vote(sn, cn, k=1):
+                if sn is not None:
+                    votes[(sn, cn)] = votes.get((sn, cn), 0) + k
+            for name, typ, t, cr, fixed, sym in items:
+                for r in fixed:
+                    vote(t[r][0], cr[r])
+            orient = {}
+            groups = [(i, g) for i, it in enumerate(items) for g in it[5]]
+            for _ in range(3):
+                for i, (ra, rb) in groups:
+                    name, typ, t, cr, fixed, sym = items[i]
+                    sa, sb, ca, cb = t[ra][0], t[rb][0], cr[ra], cr[rb]
+                    prev = orient.get((i, ra))
+                    if prev is not None:     # take this pair's own vote out before re-deciding
+                        vote(sa, cb if prev else ca, -1); vote(sb, ca if prev else cb, -1)
+                    st = votes.get((sa, ca), 0) + votes.get((sb, cb), 0)
+                    cr_ = votes.get((sa, cb), 0) + votes.get((sb, ca), 0)
+                    if st == cr_:
+                        st += (sa.lower() == ca.lower()) + (sb.lower() == cb.lower())
+                        cr_ += (sa.lower() == cb.lower()) + (sb.lower() == ca.lower())
+                    cross = cr_ > st
+                    orient[(i, ra)] = cross
+                    vote(sa, cb if cross else ca); vote(sb, ca if cross else cb)
+            terms = []                                   # (dev, role, sn, node, cn)
+            for i, (name, typ, t, cr, fixed, sym) in enumerate(items):
+                for r in fixed:
+                    terms.append((name, r, t[r][0], t[r][1], cr[r]))
+                for ra, rb in sym:
+                    cross = orient[(i, ra)]
+                    terms.append((name, ra, t[ra][0], t[ra][1], cr[rb] if cross else cr[ra]))
+                    terms.append((name, rb, t[rb][0], t[rb][1], cr[ra] if cross else cr[rb]))
+                    if typ in ("I", "V") and cross and t[ra][0] != t[rb][0]:
+                        out.append(f"[넷리스트] {name}: 방향(+/−, 전류 방향)이 넷리스트와 반대 "
+                                   f"(넷리스트: {cr[ra]} → {cr[rb]})")
+            cnt = {}
+            for name, r, sn, node, cn in terms:
+                if sn is not None and not sn.startswith("?"):
+                    cnt[(sn, cn)] = cnt.get((sn, cn), 0) + 1
+            s2c, c2s = {}, {}
+            for (sn, cn), k in sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0][0].lower() != kv[0][1].lower(), kv[0])):
+                if sn not in s2c and cn not in c2s:
+                    s2c[sn], c2s[cn] = cn, sn
+            # 4. report wrong terminals grouped per (drawn net, expected net)
+            on_net = {}
+            for name, r, sn, node, cn in terms:
+                on_net.setdefault(sn, []).append((name, r, node, cn))
 
-        for name, t, c, fixed, sym in pairs:
-            for term, i in fixed:
-                bind(name, term, t.get(term), c["nets"][i])
-        pending = [(name, t, c, sp) for name, t, c, fixed, sym in pairs for sp in sym]
-        while pending:
-            progress, rest = False, []
-            for name, t, c, ((ta, ia), (tb, ib)) in pending:
-                sa, sb, ca, cb = t.get(ta), t.get(tb), c["nets"][ia], c["nets"][ib]
-                straight = fits(sa, ca) and fits(sb, cb)
-                cross = fits(sa, cb) and fits(sb, ca)
-                known = any(x in s2c for x in (sa, sb)) or any(x in c2s for x in (ca, cb))
-                if straight != cross or (known and straight):
-                    if straight:
-                        bind(name, ta, sa, ca); bind(name, tb, sb, cb)
-                    else:
-                        bind(name, ta, sa, cb); bind(name, tb, sb, ca)
-                    progress = True
-                elif not straight and not cross:
-                    bind(name, ta, sa, ca); bind(name, tb, sb, cb)      # reports the mismatch
-                    progress = True
+            def disp(sn):
+                if sn in named:
+                    return sn
+                first = on_net.get(sn, [("?", "?")])[0]
+                return f"이름 없는 넷({first[0]}.{first[1]} 쪽)"
+            groups_err = {}
+            for name, r, sn, node, cn in terms:
+                exp = c2s.get(cn)
+                if sn == exp:
+                    continue
+                if sn is not None and sn.startswith("?"):
+                    out.append(f'[넷리스트] {name}.{r}: body="{sn[1:]}" 넷이 그림에 없음 (넷리스트에서는 {cn})')
+                    continue
+                if exp is None:
+                    key = ("nonet", sn, cn)
+                elif sn not in s2c:
+                    key = ("open", sn, exp)
                 else:
-                    rest.append((name, t, c, ((ta, ia), (tb, ib))))
-            if not progress:
-                name, t, c, ((ta, ia), (tb, ib)) = rest.pop(0)
-                bind(name, ta, t.get(ta), c["nets"][ia]); bind(name, tb, t.get(tb), c["nets"][ib])
-            pending = rest
-        # subcircuit pins must be named nets in the drawing
-        named = {C["netname"][r] for r in C["names"]}
-        for pn in pins:
-            if pn in c2s and c2s[pn][0] not in named:
-                out.append(f"[넷리스트] 핀 {pn}에 해당하는 그림 넷({c2s[pn][1]})에 이름(port·rail·label)이 없음")
-        diff = sorted(f"{sn}→{cn}" for sn, (cn, _) in s2c.items() if sn.lower() != cn.lower()
-                      and sn in named)
-        if diff:
-            info.append("넷 이름이 다름(구조는 같으면 괜찮음): " + ", ".join(diff))
-        if skipped_body:
-            info.append("보디 연결을 비교하지 않음(그림에 없음, body= 로 지정 가능): " + ", ".join(skipped_body))
-        self._netmap = {sn: cn for sn, (cn, _) in s2c.items()} if not out else {}
+                    key = ("wrong", sn, exp)
+                groups_err.setdefault(key, []).append((name, r, node, cn))
+            for (kind, sn, x), lst in groups_err.items():
+                who = ", ".join(f"{n}.{r}" for n, r, _, _ in lst)
+                cn = lst[0][3]
+                virtual = all(node is None for _, _, node, _ in lst)
+                if kind == "open":
+                    msg = (f"[넷리스트] 끊김: 넷리스트의 {cn}이(가) 그림에서 나뉘어, {who}만 따로 떨어져 있음 "
+                           f"→ {disp(x)}에 이어야 함")
+                    near = None if virtual else self._nearest(C, sn, x)
+                    if near:
+                        msg += f". 가장 가까운 곳: {_xy(near[0])} ↔ {_xy(near[1])} ({near[2]:.0f} px)"
+                else:
+                    good = [nd for n2, r2, nd, c2 in on_net.get(sn, []) if c2s.get(c2) == sn]
+                    cuts = [] if virtual else self._cuts(C, [nd for _, _, nd, _ in lst], good)
+                    if kind == "wrong":
+                        msg = (f"[넷리스트] 잘못 이어짐: {who}이(가) 그림에서 {disp(sn)}(넷리스트 {s2c[sn]})에 "
+                               f"붙어 있지만, 넷리스트에서는 {cn}(그림 {disp(x)}) 쪽")
+                    else:
+                        msg = (f"[넷리스트] 단락: 넷리스트에서 따로인 {s2c.get(sn, '?')}와(과) {cn}이(가) 그림에서 "
+                               f"한 넷({disp(sn)})으로 이어짐 — {cn} 쪽 단자: {who}")
+                    if cuts:
+                        msg += " → 원인 후보: " + " 또는 ".join(cuts)
+                    elif virtual:
+                        msg += " → body=/conn= 값을 확인하세요"
+                    elif sn in s2c:
+                        msg += " → 이 단자를 그 넷에서 떼어 내세요"
+                out.append(msg)
+            # 5. subcircuit pins must be named nets in the drawing
+            for pn in top_pins:
+                sn = c2s.get(pn)
+                if sn is not None and sn not in named and not sn.startswith("?"):
+                    out.append(f"[넷리스트] 넷리스트 핀 {pn}: 그림에서 해당 넷({disp(sn)})에 port·rail·label 이름이 없음")
+            diff = sorted(f"{sn}→{cn}" for sn, cn in s2c.items() if sn.lower() != cn.lower() and sn in named)
+            if diff:
+                info.append("넷 이름이 다름(구조가 같으면 괜찮음): " + ", ".join(diff))
+            if skipped_body:
+                info.append("보디 연결을 비교하지 않음(그림에 없음, body= 로 지정 가능): " + ", ".join(skipped_body))
+            return out, info, s2c
+
+        out2, info2, s2c = compare(pair)
+        if any("잘못 이어짐" in m or "끊김" in m or "따로인 넷" in m for m in out2):
+            alt = dict(_match_structure(self, T, sdevs, {}, cdevs, sdevs, cdevs))
+            if len(alt) == len(pair) and any(alt[di] is not pair.get(di) for di in alt):
+                o3, _, _ = compare(alt)
+                if not any(m for m in o3 if "잘못 이어짐" in m or "끊김" in m or "따로인 넷" in m):
+                    sw = [f'그림 {self.devs[di]["name"]} = 넷리스트 {c["name"]}' for di, c in sorted(alt.items())
+                          if c is not pair.get(di)]
+                    out2.append("[넷리스트] 힌트: 연결만 보면 소자 이름이 뒤바뀐 것 같음 → " + ", ".join(sw)
+                                + " (이 짝으로 보면 연결은 일치)")
+        out, info = base_out + out2, base_info + info2
+        if out:
+            info = [m for m in info if not m.startswith("넷 이름이 다름")]
+        self._netmap = dict(s2c) if not out else {}
         if verbose:
             for line in info:
                 print("ℹ " + line)
@@ -1198,10 +1489,7 @@ class Schematic:
         """Replace data-net placeholders: wires, dots, ports and labels get data-net="<net>"
         (the netlist's name for it after a passing check_netlist)."""
         C = self._connect()
-        pin_net = {}
-        for k, (xy, kind, info) in enumerate(C["pts"]):
-            if kind == "pin":
-                pin_net[(info[0], info[1])] = self._net_of(C, C["nS"] + k)
+        pin_net = {key: self._net_of(C, node) for key, node in C["pin_node"].items()}
         dev_index = {id(d): i for i, d in enumerate(self.devs)}
 
         def at(xy):
@@ -1218,7 +1506,8 @@ class Schematic:
 
         def net_for(r):
             if r["kind"] == "wire":
-                return self._net_of(C, C["W0"] + r["wid"])
+                node = C["first_seg"].get(r["wid"])
+                return None if node is None else self._net_of(C, node)
             if r["kind"] == "pt":
                 return at(r["xy"])
             d = r.get("dev")
@@ -1229,10 +1518,12 @@ class Schematic:
                         return pin_net.get((di, t))
             return None
 
+        named = self._named_nets(C)
+
         def sub(m):
             n = net_for(self._refs[int(m.group(1))])
-            if n is None:
-                return ""
+            if n is None or (n not in self._netmap and n not in named):
+                return ""            # unnamed nets get no data-net (their n1, n2 … are not stable)
             return f' data-net="{html.escape(self._netmap.get(n, n))}"'
         return re.sub(r"\x00(\d+)\x00", sub, body)
 
@@ -1267,6 +1558,8 @@ def _summary(problems, netlist, rules):
 
 _MODEL_KIND = (("pmos", "pmos"), ("pfet", "pmos"), ("pch", "pmos"), ("nmos", "nmos"), ("nfet", "nmos"),
                ("nch", "nmos"), ("pnp", "pnp"), ("npn", "npn"))
+_SI = {"f": 1e-15, "p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "meg": 1e6,
+       "g": 1e9, "t": 1e12}
 
 
 def _kind_of(model):
@@ -1275,6 +1568,111 @@ def _kind_of(model):
         if k in m:
             return v
     return None
+
+
+def _si(v):
+    """'24u' -> 2.4e-05, '1.2' -> 1.2, '35.3e-6' -> 3.53e-05; None if not a number."""
+    mt = re.match(r"^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)([a-zµ]*)", str(v).strip().lower())
+    if not mt:
+        return None
+    x, suf = float(mt.group(1)), mt.group(2)
+    for k in ("meg", "f", "p", "n", "u", "µ", "m", "k", "g", "t"):
+        if suf.startswith(k):
+            return x * _SI[k]
+    return x
+
+
+def _param_diff(name, d, params):
+    """MOS sizes given as numbers (w, l in µm, nf, m) vs netlist parameters, 1 % tolerance."""
+    out = []
+    checks = [("w", "W", 1e-6, ("w",), "µm"), ("l", "L", 1e-6, ("l",), "µm"),
+              ("nf", "핑거 수", 1, ("nf", "ng"), ""), ("m", "병렬 수(m)", 1, ("m", "mult"), "")]
+    for key, label, scale, cdl_keys, unit in checks:
+        mine = d.get(key)
+        if mine is None:
+            continue
+        theirs = next((params[k] for k in cdl_keys if k in params), None)
+        v = _si(theirs) if theirs is not None else None
+        if v is None:
+            if key in ("w", "l"):
+                out.append(f"[넷리스트] {name}: 넷리스트에 {label} 값이 없음 (그림 {mine:g}{unit})")
+            continue
+        v = v / scale
+        if abs(v - mine) > 0.01 * max(abs(v), abs(mine), 1e-12):
+            out.append(f"[넷리스트] {name}: {label}가 다름 (그림 {mine:g}{unit}, 넷리스트 {v:g}{unit})")
+    return out
+
+
+def _role_class(typ, r):
+    if typ == "M":
+        return "ds" if r in ("d", "s") else r
+    if typ in ("R", "C", "L", "G", "I", "V"):
+        return "t"
+    return r
+
+
+def _match_structure(sch, T, sdevs, pair, cdevs, rest_s, rest_c):
+    """Pair the devices left over after name matching by their connection structure
+    (colour refinement over both device–net graphs, anchored by name-matched devices and
+    by nets with the same name). Returns [(device index, netlist device)]."""
+    ids = {}
+
+    def intern(x):
+        return ids.setdefault(x, len(ids))
+    s_roles = {di: {r: n for r, (n, _) in T[di].items() if r != "b"} for di in sdevs}
+    c_roles = {id(c): {r: n for r, n in c["roles"].items() if r != "b"} for c in cdevs}
+    # anchors: nets reached through fixed roles of name-matched pairs, then equal names
+    anchor_s, anchor_c = {}, {}
+    for di, c in pair.items():
+        typ = sch.devs[di]["typ"]
+        for r, sn in s_roles[di].items():
+            if r in c_roles[id(c)] and _role_class(typ, r) == r:
+                cn = c_roles[id(c)][r]
+                if sn not in anchor_s and cn not in anchor_c:
+                    a = intern(("anchor", cn))
+                    anchor_s[sn], anchor_c[cn] = a, a
+    s_nets = {n for d in s_roles.values() for n in d.values()}
+    c_nets = {n for d in c_roles.values() for n in d.values()}
+    c_low = {n.lower(): n for n in c_nets}
+    for sn in s_nets:
+        cn = c_low.get(sn.lower())
+        if sn not in anchor_s and cn is not None and cn not in anchor_c:
+            a = intern(("anchor", cn))
+            anchor_s[sn], anchor_c[cn] = a, a
+    ns = {n: anchor_s.get(n, intern("net")) for n in s_nets}
+    nc = {n: anchor_c.get(n, intern("net")) for n in c_nets}
+    matched = {id(c): di for di, c in pair.items()}
+    ds = {di: intern(("dev", pair[di]["name"])) if di in pair else
+          intern((sch.devs[di]["typ"], ((sch.devs[di]["cell"] or sch.devs[di]["kind"]) or "").lower()))
+          for di in sdevs}
+    dc = {id(c): intern(("dev", c["name"])) if id(c) in matched else intern((c["typ"], (c["kind"] or "").lower()))
+          for c in cdevs}
+    typ_s = {di: sch.devs[di]["typ"] for di in sdevs}
+    typ_c = {id(c): c["typ"] for c in cdevs}
+    for _ in range(6):
+        ds = {d: intern((ds[d], tuple(sorted((_role_class(typ_s[d], r), ns[n]) for r, n in s_roles[d].items()))))
+              for d in ds}
+        dc = {d: intern((dc[d], tuple(sorted((_role_class(typ_c[d], r), nc[n]) for r, n in c_roles[d].items()))))
+              for d in dc}
+        ns2 = {n: [] for n in ns}
+        for d, rr in s_roles.items():
+            for r, n in rr.items():
+                ns2[n].append((ds[d], _role_class(typ_s[d], r)))
+        nc2 = {n: [] for n in nc}
+        for d, rr in c_roles.items():
+            for r, n in rr.items():
+                nc2[n].append((dc[d], _role_class(typ_c[d], r)))
+        ns = {n: intern((ns[n], tuple(sorted(v)))) for n, v in ns2.items()}
+        nc = {n: intern((nc[n], tuple(sorted(v)))) for n, v in nc2.items()}
+    by_c = {}
+    for c in sorted(rest_c, key=lambda c: c["name"]):
+        by_c.setdefault(dc[id(c)], []).append(c)
+    out = []
+    for di in sorted(rest_s, key=lambda d: sch.devs[d]["name"]):
+        lst = by_c.get(ds[di])
+        if lst:
+            out.append((di, lst.pop(0)))
+    return out
 
 
 def _name_keys(n):
@@ -1288,18 +1686,39 @@ def _name_keys(n):
     return keys
 
 
+def _cdl_roles(d, defs):
+    n = d["nets"]
+    t = d["typ"]
+    if t == "M":
+        return dict(zip("dgsb", n))
+    if t == "Q":
+        return dict(zip("cbe", n))
+    if t == "D":
+        return dict(zip(("a", "c"), n))
+    if t in ("I", "V"):
+        return dict(zip(("p", "n"), n))
+    if t == "X":
+        pins = defs.get((d["kind"] or "").lower())
+        if pins is None:
+            return None
+        return {p.lower(): x for p, x in zip(pins, n)}
+    return dict(zip(("1", "2"), n))
+
+
 def _read_netlist(path, subckt=None):
-    """Parse a SPICE/CDL file. Returns (pins, devices) of one subcircuit (or the top level)."""
-    raw = Path(path).expanduser().read_text(encoding="utf-8", errors="replace").splitlines()
+    """Parse SPICE/CDL file(s). Returns (pins, devices, cell definitions {cell: pins}) of one
+    subcircuit: `subckt`, the only one, or the one no other subcircuit instantiates."""
+    paths = path if isinstance(path, (list, tuple)) else [path]
     lines = []
-    for ln in raw:
-        ln = ln.split(";")[0].rstrip()
-        if not ln.strip() or ln.lstrip().startswith("*"):
-            continue
-        if ln.lstrip().startswith("+") and lines:
-            lines[-1] += " " + ln.lstrip()[1:]
-        else:
-            lines.append(ln.strip())
+    for one in paths:
+        for ln in Path(one).expanduser().read_text(encoding="utf-8", errors="replace").splitlines():
+            ln = ln.split(";")[0].rstrip()
+            if not ln.strip() or ln.lstrip().startswith("*"):
+                continue
+            if ln.lstrip().startswith("+") and lines:
+                lines[-1] += " " + ln.lstrip()[1:]
+            else:
+                lines.append(ln.strip())
     blocks, cur, top = {}, None, []
     for ln in lines:
         tok = ln.split()
@@ -1311,38 +1730,52 @@ def _read_netlist(path, subckt=None):
             cur = None
         elif not head.startswith("."):
             (blocks[cur][1] if cur else top).append(tok)
-    if subckt is None:
+    defs = {k.lower(): v[0] for k, v in blocks.items()}
+    if subckt is None and blocks:
         if len(blocks) == 1:
             subckt = next(iter(blocks))
-        elif not blocks:
-            pins, body = [], top
         else:
-            raise ValueError(f"subckt를 지정하세요: {', '.join(blocks)}")
+            inst = {[a for a in tok[1:] if "=" not in a][-1].lower()
+                    for _, body in blocks.values() for tok in body if tok[0][0].upper() == "X"}
+            roots = [k for k in blocks if k.lower() not in inst]
+            if len(roots) != 1:
+                raise ValueError(f"subckt를 지정하세요: {', '.join(blocks)}")
+            subckt = roots[0]
     if subckt is not None:
-        if subckt not in blocks:
+        hit = {k.lower(): k for k in blocks}.get(subckt.lower())
+        if hit is None:
             raise ValueError(f"넷리스트에 .subckt {subckt}가 없습니다 (있는 것: {', '.join(blocks)})")
-        pins, body = blocks[subckt]
+        pins, body = blocks[hit]
+    else:
+        pins, body = [], top
     devs = []
     for tok in body:
         name = tok[0]
         t = name[0].upper()
+        params = {}
+        for a in tok[1:]:
+            if "=" in a and not a.startswith("$"):
+                k, v = a.split("=", 1)
+                params[k.lower()] = v
         args = [a for a in tok[1:] if not a.startswith("$") and "=" not in a]
         if t == "M":
-            devs.append({"name": name, "typ": "M", "nets": args[:4], "kind": _kind_of(args[4] if len(args) > 4 else "")})
+            devs.append({"name": name, "typ": "M", "nets": args[:4], "kind": _kind_of(args[4] if len(args) > 4 else ""),
+                         "params": params})
         elif t == "X":
             model = args[-1] if args else ""
             k = _kind_of(model)
-            if k in ("nmos", "pmos") and len(args) >= 5:
-                devs.append({"name": name, "typ": "M", "nets": args[:4], "kind": k})
+            if k in ("nmos", "pmos") and len(args) >= 5 and model.lower() not in defs:
+                devs.append({"name": name, "typ": "M", "nets": args[:4], "kind": k, "params": params})
             else:
-                devs.append({"name": name, "typ": "X", "nets": args[:-1], "kind": model})
+                devs.append({"name": name, "typ": "X", "nets": args[:-1], "kind": model, "params": params})
         elif t == "Q":
-            devs.append({"name": name, "typ": "Q", "nets": args[:3], "kind": _kind_of(args[-1])})
+            devs.append({"name": name, "typ": "Q", "nets": args[:3], "kind": _kind_of(args[-1]), "params": params})
         elif t == "D":
-            devs.append({"name": name, "typ": "D", "nets": args[:2], "kind": None})
+            devs.append({"name": name, "typ": "D", "nets": args[:2], "kind": None, "params": params})
         elif t in "RCLIVEGFH":
-            devs.append({"name": name, "typ": {"E": "G", "F": "G", "H": "G"}.get(t, t), "nets": args[:2], "kind": None})
-    return pins, devs
+            devs.append({"name": name, "typ": {"E": "G", "F": "G", "H": "G"}.get(t, t), "nets": args[:2],
+                         "kind": None, "params": params})
+    return pins, devs, defs
 
 
 def _find_browser() -> Optional[str]:

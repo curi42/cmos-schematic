@@ -12,8 +12,8 @@ s = Schematic("5T OTA 회로도")
 VDD, VSS = 50, 470
 
 # bias mirror: M6 diode-connected, M5 tail source
-m6 = s.mos("M6", 110, 110, "pmos", flip=True, size="24/0.53 µm\n12핑거", body="VDD")
-m5 = s.mos("M5", 300, 110, "pmos", size="96/0.53 µm\n48핑거", body="VDD")
+m6 = s.mos("M6", 110, 110, "pmos", flip=True, w=24, l=0.53, nf=12, body="VDD")
+m5 = s.mos("M5", 300, 110, "pmos", w=96, l=0.53, nf=48, body="VDD")
 s.wire(m6["top"], (m6["top"][0], VDD))
 s.wire(m5["top"], (m5["top"][0], VDD))
 s.wire(m6["g"], m5["g"])
@@ -25,8 +25,8 @@ s.label(m6["bot"][0], 200, "ibias", side="left")
 s.isource((m6["bot"][0], 170), (m6["bot"][0], VSS), "Ibias", "외부", ext=True)
 
 # input pair (body tied to tail)
-m1 = s.mos("M1", 200, 240, "pmos", size="160/0.47 µm\n80핑거", body="tail")
-m2 = s.mos("M2", 480, 240, "pmos", flip=True, size="160/0.47 µm\n80핑거", body="tail")
+m1 = s.mos("M1", 200, 240, "pmos", w=160, l=0.47, nf=80, body="tail")
+m2 = s.mos("M2", 480, 240, "pmos", flip=True, w=160, l=0.47, nf=80, body="tail")
 bus = 190
 s.wire(m5["bot"], (m5["bot"][0], bus))
 s.wire(m1["top"], (m1["top"][0], bus), (m2["top"][0], bus), m2["top"])
@@ -38,8 +38,8 @@ s.wire(m2["g"], (m2["g"][0] + 40, 240))
 s.port(m2["g"][0] + 40, 240, "inn", side="right")
 
 # mirror load
-m3 = s.mos("M3", 240, 370, "nmos", flip=True, size="8/1.45 µm\n4핑거", body="VSS")
-m4 = s.mos("M4", 440, 370, "nmos", size="8/1.45 µm\n4핑거", body="VSS")
+m3 = s.mos("M3", 240, 370, "nmos", flip=True, w=8, l=1.45, nf=4, body="VSS")
+m4 = s.mos("M4", 440, 370, "nmos", w=8, l=1.45, nf=4, body="VSS")
 gx = (m3["g"][0] + m4["g"][0]) / 2
 s.wire(m1["bot"], m3["top"])
 s.wire(m3["g"], m4["g"])

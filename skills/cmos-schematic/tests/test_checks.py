@@ -15,6 +15,8 @@ NL = EX / "netlists"
 sys.path.insert(0, str(HERE.parent / "scripts"))
 from schem import Schematic  # noqa: E402
 
+NETLISTS = {"inamp": [NL / "inamp.cdl", NL / "ota2s.cdl"]}
+
 
 def inverter(**mut):
     """Inverter drawn like examples/inv.py; mut switches on one mistake at a time."""
@@ -146,15 +148,131 @@ class Netlist(unittest.TestCase):
         self.assertNotIn("\x00", svg)
 
 
+def ota5t(*edits):
+    """examples/ota5t.py with source edits applied (old, new)."""
+    src = (EX / "ota5t.py").read_text(encoding="utf-8")
+    for a, b in edits:
+        assert a in src, a
+        src = src.replace(a, b)
+    g = {"__name__": "x", "__file__": str(EX / "ota5t.py")}
+    exec(compile(src, "ota5t", "exec"), g)
+    return g["s"]
+
+
+def nl_problems(s, netlist=NL / "ota5t.cdl"):
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        out = s.check_netlist(netlist)
+    return out, buf.getvalue()
+
+
+class Diagnosis(unittest.TestCase):
+    """The netlist messages must point at the real mistake, once per mistake."""
+
+    def test_short_by_label_names_the_label(self):
+        s = ota5t(('s.wire(m3["g"], m4["g"])', 's.wire(m3["g"], m4["g"]); s.label(m4["g"][0], 370, "out", "left")'))
+        out, _ = nl_problems(s)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("단락", out[0])
+        self.assertIn('이름표 "out" (410, 370)', out[0])
+
+    def test_short_by_wire_names_the_wire(self):
+        s = ota5t(('s.wire(m2["bot"], m4["top"])',
+                   's.wire(m2["bot"], m4["top"]); s.wire((380,370),(380,330),(460,330)); s.dot(380,370); s.dot(460,330)'))
+        out, _ = nl_problems(s)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("단락", out[0])
+        self.assertIn("(380, 330)→(460, 330)", out[0])
+
+    def test_open_shows_the_gap(self):
+        s = ota5t(('s.wire(m2["bot"], m4["top"])', 's.wire(m2["bot"], (460, 290)); s.wire((460, 300), m4["top"])'))
+        out, _ = nl_problems(s)
+        self.assertEqual(len(out), 1, out)
+        self.assertIn("끊김", out[0])
+        self.assertIn("(460, 290) ↔ (460, 300) (10 px)", out[0])
+
+    def test_wrong_gate_blames_only_that_gate(self):
+        s = ota5t(('s.wire(m3["g"], m4["g"])', 's.wire(m3["g"], m4["g"])'),
+                  ('s.port(m2["g"][0] + 40, 240, "inn", side="right")', 's.port(m2["g"][0] + 40, 240, "inp", side="right")'))
+        out, _ = nl_problems(s)
+        joined = " ".join(out)
+        self.assertNotIn("M3.", joined)
+        self.assertNotIn("M4.", joined)
+
+    def test_names_differ_structure_matches(self):
+        s = ota5t(('"M1", 200', '"MP1", 200'), ('"M2", 480', '"MP2", 480'))
+        out, info = nl_problems(s)
+        self.assertEqual(out, [])
+        self.assertIn("MP1↔MM1", info)
+
+    def test_swapped_names_hint(self):
+        s = ota5t(('"M1", 200', '"MX", 200'), ('"M2", 480', '"M1", 480'), ('"MX", 200', '"M2", 200'))
+        out, _ = nl_problems(s)
+        self.assertTrue(has(out, "이름이 뒤바뀐 것 같음"), out)
+
+    def test_size_mismatch(self):
+        s = ota5t(("w=96, l=0.53, nf=48", "w=90, l=0.53, nf=48"))
+        out, _ = nl_problems(s)
+        self.assertEqual(out, ["[넷리스트] M5: W가 다름 (그림 90µm, 넷리스트 96µm)"])
+
+    def test_source_direction(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "x.cdl"
+            p.write_text(".subckt t n vdd vss\nI1 vdd n 10u\nR1 n vss 1k\n.ends\n")
+            for arrow, bad in (("down", False), ("up", True)):
+                s = Schematic("t")
+                s.isource((100, 40), (100, 140), "I1", arrow=arrow)
+                s.res((100, 140), (100, 240), "R1")
+                s.wire((100, 140), (160, 140)); s.dot(100, 140); s.port(160, 140, "n", "right")
+                s.rail(40, 60, 200, "VDD"); s.rail(240, 60, 200, "VSS")
+                out = problems(s, p)
+                self.assertEqual(has(out, "방향"), bad, out)
+
+    def test_hierarchy_missing_cell_pin(self):
+        src = (EX / "inamp.py").read_text(encoding="utf-8").replace('"ibias": "ibias", ', "")
+        g = {"__name__": "x", "__file__": str(EX / "inamp.py")}
+        exec(compile(src, "inamp", "exec"), g)
+        out, _ = nl_problems(g["s"], [NL / "inamp.cdl", NL / "ota2s.cdl"])
+        self.assertTrue(has(out, "셀 핀 ibias"), out)
+
+
+class Shapes(unittest.TestCase):
+    def test_wire_past_triangle_corner_is_fine(self):
+        s = Schematic("t", rules=True)
+        a = s.amp("A1", 100, 100)
+        s.wire((170, 70), (170, 40))           # inside the bounding box, outside the triangle
+        out = [p for p in problems(s) if "가로지름" in p]
+        self.assertEqual(out, [])
+        s.wire((120, 60), (120, 140))          # through the triangle
+        self.assertTrue(has(problems(s), "가로지름:"), problems(s))
+
+    def test_wire_along_a_lead(self):
+        s = Schematic("t")
+        m = s.mos("M1", 100, 100, "nmos")
+        s.wire((120, 60), (120, 80))           # runs down the drain lead from its pin
+        self.assertTrue(has(problems(s), "리드 위에 겹쳐"))
+
+    def test_unnamed_net_has_no_data_net(self):
+        s = Schematic("t")
+        s.res((100, 40), (100, 140), "R1"); s.res((100, 140), (100, 240), "R2")
+        s.wire((100, 140), (160, 140)); s.dot(100, 140); s.wire((160, 140), (160, 200)); s.port(160, 200, "x", "below")
+        s.rail(40, 60, 200, "VDD"); s.rail(240, 60, 200, "VSS")
+        svg = s.svg()
+        self.assertIn('data-net="x"', svg)
+        s2 = Schematic("t")
+        s2.res((100, 40), (100, 140), "R1"); s2.res((100, 140), (100, 240), "R2")
+        s2.rail(40, 60, 200, "VDD"); s2.rail(240, 60, 200, "VSS")
+        self.assertNotRegex(s2.svg(), r'data-net="n\d')
+
+
 class Examples(unittest.TestCase):
     def test_all_examples_pass(self):
         for f in sorted(EX.glob("*.py")):
             with self.subTest(example=f.name), tempfile.TemporaryDirectory() as d:
                 g = runpy.run_path(str(f), run_name="example")
                 s = g["s"]
-                nl = NL / (f.stem + ".cdl")
+                nl = NETLISTS.get(f.stem) or ([NL / (f.stem + ".cdl")] if (NL / (f.stem + ".cdl")).exists() else None)
                 with contextlib.redirect_stdout(io.StringIO()):
-                    out = s.save(Path(d) / f.stem, png=False, netlist=nl if nl.exists() else None)
+                    out = s.save(Path(d) / f.stem, png=False, netlist=nl)
                 self.assertEqual(out, [], f.name)
 
 
