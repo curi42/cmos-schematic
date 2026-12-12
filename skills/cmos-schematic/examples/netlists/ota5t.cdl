@@ -1,0 +1,13 @@
+** sch_path: /foss/designs/circuits/ota5t/schematic/ota5t.sch
+.subckt ota5t inp inn ibias out vdd vss
+*.PININFO inp:I inn:I ibias:B out:O vdd:B vss:B
+MM6 ibias ibias vdd vdd sg13_lv_pmos w=24u l=0.53u ng=12
+MM5 tail ibias vdd vdd sg13_lv_pmos w=96u l=0.53u ng=48
+MM1 x inp tail tail sg13_lv_pmos w=160u l=0.47u ng=80
+MM2 out inn tail tail sg13_lv_pmos w=160u l=0.47u ng=80
+MM3 x x vss vss sg13_lv_nmos w=8u l=1.45u ng=4
+MM4 out x vss vss sg13_lv_nmos w=8u l=1.45u ng=4
+MMD1 vdd vdd vdd vdd sg13_lv_pmos w=24u l=0.53u ng=12
+MMD2 tail tail tail tail sg13_lv_pmos w=40u l=0.47u ng=20
+MMD3 vss vss vss vss sg13_lv_nmos w=16u l=1.45u ng=8
+.ends

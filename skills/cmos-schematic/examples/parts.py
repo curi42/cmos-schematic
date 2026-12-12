@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from schem import Schematic  # noqa: E402
 
-s = Schematic("소자 모음")
+s = Schematic("소자 모음", rules=False)   # 기호 모음: 연결 규칙은 검사하지 않음
 # row 1: MOSFET variants
 s.mos("M1", 60, 80, "nmos", size="3단자")
 s.mos("M2", 240, 80, "nmos", size="바디=소스", bulk="s")

@@ -1,0 +1,18 @@
+** sch_path: /foss/designs/circuits/ota2s/schematic/ota2s.sch
+.subckt ota2s inp inn ibias out vdd vss
+*.PININFO inp:I inn:I ibias:B out:O vdd:B vss:B
+MM6 ibias ibias vdd vdd sg13_lv_pmos w=80u l=1.86u ng=40
+MM5 tail ibias vdd vdd sg13_lv_pmos w=320u l=1.86u ng=160
+MM8 out ibias vdd vdd sg13_lv_pmos w=800u l=1.86u ng=400
+MM1 x inn tail tail sg13_lv_pmos w=128u l=0.72u ng=64
+MM2 out1 inp tail tail sg13_lv_pmos w=128u l=0.72u ng=64
+MM3 x x vss vss sg13_lv_nmos w=8u l=2.05u ng=4
+MM4 out1 x vss vss sg13_lv_nmos w=8u l=2.05u ng=4
+MM7 out out1 vss vss sg13_lv_nmos w=20u l=0.4u ng=10
+RR1 out1 cz 2.293k $SUB=vss $[rppd] w=1e-6 l=8.6e-6 b=0
+CC1 cz out cap_cmim w=35.3e-6 l=35.3e-6
+MMD1 vdd vdd vdd vdd sg13_lv_pmos w=400u l=1.86u ng=200
+MMD2 tail tail tail tail sg13_lv_pmos w=44u l=0.72u ng=22
+MMD3 vss vss vss vss sg13_lv_nmos w=32u l=2.05u ng=16
+MMD4 vss vss vss vss sg13_lv_nmos w=8u l=0.4u ng=4
+.ends

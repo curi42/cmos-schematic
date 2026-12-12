@@ -29,16 +29,16 @@ for col in (left, right):
 
 # fold nodes P, Q and the input pair
 FOLD = 170
-m1 = s.mos("M1", 310, 285, "nmos", size="10/0.5 µm")
-m2 = s.mos("M2", 570, 285, "nmos", flip=True, size="10/0.5 µm")
+m1 = s.mos("M1", 310, 290, "nmos", size="10/0.5 µm")
+m2 = s.mos("M2", 570, 290, "nmos", flip=True, size="10/0.5 µm")
 s.wire(m1["top"], (330, FOLD), (L, FOLD)); s.dot(L, FOLD)
 s.wire(m2["top"], (550, FOLD), (R, FOLD)); s.dot(R, FOLD)
 s.label(265, FOLD, "P", "above"); s.label(615, FOLD, "Q", "above")
-s.wire(m1["g"], (260, 285)); s.port(260, 285, "inp", "left")
-s.wire(m2["g"], (620, 285)); s.port(620, 285, "inn", "right")
+s.wire(m1["g"], (260, 290)); s.port(260, 290, "inp", "left")
+s.wire(m2["g"], (620, 290)); s.port(620, 290, "inn", "right")
 
 # tail
-bus = 345
+bus = 350
 s.wire(m1["bot"], (330, bus), (550, bus), m2["bot"])
 m11 = s.mos("M11", 420, 420, "nmos", size="20/1 µm")
 s.wire(m11["top"], (440, bus)); s.dot(440, bus)

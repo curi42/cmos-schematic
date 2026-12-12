@@ -1,67 +1,70 @@
-"""2-stage Miller OTA: NMOS input pair, PMOS mirror load, PMOS common-source 2nd stage, Rz + Cc compensation.
-Shows: bias by net label (vb) instead of a long crossing wire, horizontal R and C, junction dots."""
+"""2-stage Miller OTA (PMOS input pair, NMOS mirror load, NMOS common-source 2nd stage with a
+PMOS current source, Rz + Cc compensation) — same circuit as netlists/ota2s.cdl.
+Shows: bias by net label (ibias) instead of a long crossing wire, horizontal R and C in series,
+a named internal node (cz), connectivity check against the CDL."""
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
 from schem import Schematic  # noqa: E402
 
 s = Schematic("2단 Miller OTA")
-VDD, VSS = 50, 480
+VDD, VSS = 50, 470
 
-# mirror load (M3 diode, gates face each other)
-m3 = s.mos("M3", 220, 130, "pmos", flip=True, size="5/0.5 µm")
-m4 = s.mos("M4", 360, 130, "pmos", size="5/0.5 µm")
-for m in (m3, m4):
+# 1st stage: bias mirror, PMOS input pair, NMOS mirror load (same as ota5t)
+m6 = s.mos("M6", 110, 110, "pmos", flip=True, size="80/1.86 µm", body="VDD")
+m5 = s.mos("M5", 300, 110, "pmos", size="320/1.86 µm", body="VDD")
+for m in (m6, m5):
     s.wire(m["top"], (m["top"][0], VDD))
+s.wire(m6["g"], m5["g"])
+s.wire(m6["bot"], (90, 170), (200, 170), (200, 110))
+s.dot(200, 110); s.dot(90, 170)
+s.label(90, 200, "ibias", "left")
+s.isource((90, 170), (90, VSS), "Ibias", "외부", ext=True)
+
+m1 = s.mos("M1", 200, 240, "pmos", size="128/0.72 µm", body="tail")
+m2 = s.mos("M2", 480, 240, "pmos", flip=True, size="128/0.72 µm", body="tail")
+bus = 190
+s.wire(m5["bot"], (320, bus)); s.dot(320, bus)
+s.wire(m1["top"], (220, bus), (460, bus), m2["top"])
+s.label(320, bus - 6, "tail")
+s.wire(m1["g"], (130, 240)); s.port(130, 240, "inn", "left")
+s.wire(m2["g"], (550, 240)); s.port(550, 240, "inp", "right")
+
+m3 = s.mos("M3", 240, 370, "nmos", flip=True, size="8/2.05 µm", body="VSS")
+m4 = s.mos("M4", 440, 370, "nmos", size="8/2.05 µm", body="VSS")
+s.wire(m1["bot"], m3["top"])
 s.wire(m3["g"], m4["g"])
-gx = (m3["g"][0] + m4["g"][0]) / 2
-s.wire((200, 190), (gx, 190), (gx, 130))
-s.dot(200, 190); s.dot(gx, 130)
+s.wire((220, 300), (340, 300), (340, 370)); s.dot(220, 300); s.dot(340, 370)
+s.label(220, 300, "x", "left")
+s.wire(m3["bot"], (220, VSS)); s.wire(m4["bot"], (460, VSS))
+s.wire(m2["bot"], m4["top"])
 
-# input pair
-m1 = s.mos("M1", 180, 260, "nmos", size="10/0.5 µm")
-m2 = s.mos("M2", 400, 260, "nmos", flip=True, size="10/0.5 µm")
-s.wire(m3["bot"], m1["top"])
-s.wire(m4["bot"], m2["top"])
-s.wire(m1["g"], (130, 260)); s.port(130, 260, "inp", "left")
-s.wire(m2["g"], (450, 260)); s.port(450, 260, "inn", "right")
+# out1 -> 2nd-stage gate (down) and Miller network (up)
+s.dot(460, 300); s.label(460, 300, "out1", "right")
+s.wire((460, 300), (590, 300)); s.dot(590, 300)
+m8 = s.mos("M8", 760, 110, "pmos", size="800/1.86 µm", body="VDD")
+m7 = s.mos("M7", 760, 410, "nmos", size="20/0.4 µm", body="VSS")
+s.wire((590, 300), (590, 410), m7["g"])
+s.wire((590, 300), (590, 200))
+s.wire(m8["top"], (780, VDD))
+s.wire(m8["g"], (700, 110)); s.label(700, 110, "ibias", "left")
+s.wire(m8["bot"], m7["top"])
+s.wire(m7["bot"], (780, VSS))
 
-# tail and bias
-bus = 330
-s.wire(m1["bot"], (200, bus), (380, bus), m2["bot"])
-m5 = s.mos("M5", 270, 390, "nmos", size="8/1 µm")
-s.wire(m5["top"], (290, bus)); s.dot(290, bus)
-s.label(290, bus, "tail", "right")
-s.wire(m5["bot"], (290, VSS))
-m8 = s.mos("M8", 80, 390, "nmos", flip=True, size="4/1 µm")
-s.wire(m8["g"], m5["g"])
-s.wire(m8["top"], (60, 320), (150, 320), (150, 390)); s.dot(60, 320); s.dot(150, 390)
-s.label(195, 390, "vb", "above")
-s.isource((60, VDD), (60, 320), "Ibias", "20 µA")
-s.wire(m8["bot"], (60, VSS))
+# Miller compensation: out1 -> R1 (Rz) -> cz -> C1 (Cc) -> out
+s.res((590, 200), (650, 200), "R1", "2.3 kΩ")
+s.wire((650, 200), (690, 200)); s.label(670, 200, "cz", "below")
+s.cap((690, 200), (780, 200), "C1", "1.2 pF")
+s.dot(780, 200)
+s.wire((780, 280), (920, 280)); s.dot(780, 280); s.dot(880, 280)
+s.port(920, 280, "out", "right")
+s.cap((880, 280), (880, VSS), "CL", "1 pF (부하)", ext=True)
 
-# 2nd stage
-m6 = s.mos("M6", 620, 130, "pmos", size="40/0.5 µm")
-m7 = s.mos("M7", 620, 390, "nmos", size="16/1 µm")
-s.wire(m6["top"], (640, VDD))
-s.wire(m6["bot"], m7["top"])
-s.wire(m7["bot"], (640, VSS))
-s.wire(m7["g"], (570, 390)); s.label(570, 390, "vb", "left")
-# node X -> M6 gate, Miller Rz + Cc to out
-s.dot(380, 200)
-s.wire((380, 200), (500, 200)); s.dot(500, 200)
-s.label(380, 200, "X", "left")
-s.wire((500, 200), (500, 130), m6["g"])
-s.res((500, 200), (580, 200), "Rz", "2 kΩ")
-s.cap((580, 200), (640, 200), "Cc", "1 pF")
-s.dot(640, 200)
-s.wire((640, 290), (760, 290)); s.dot(640, 290); s.dot(720, 290)
-s.port(760, 290, "out", "right")
-s.cap((720, 290), (720, VSS), "CL", "2 pF")
-
-s.rail(VDD, 30, 780, "VDD")
-s.rail(VSS, 30, 780, "VSS")
+s.rail(VDD, 40, 940, "VDD")
+s.rail(VSS, 40, 940, "VSS")
+s.note(470, 500, "R1 = Rz, C1 = Cc (Miller 보상). 더미 트랜지스터는 생략. 1단 입력쌍의 보디는 tail에 연결.")
 
 if __name__ == "__main__":
-    s.save(sys.argv[1] if len(sys.argv) > 1 else "/tmp/ota2s")
+    s.save(sys.argv[1] if len(sys.argv) > 1 else "/tmp/ota2s", netlist=HERE / "netlists" / "ota2s.cdl")
