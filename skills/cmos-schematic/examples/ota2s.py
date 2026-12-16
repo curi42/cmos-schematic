@@ -14,7 +14,7 @@ VDD, VSS = 50, 470
 
 # 1st stage: bias mirror, PMOS input pair, NMOS mirror load (same as ota5t)
 m6 = s.mos("M6", 110, 110, "pmos", flip=True, w=80, l=1.86, nf=40, body="VDD")
-m5 = s.mos("M5", 300, 110, "pmos", w=320, l=1.86, nf=160, body="VDD")
+m5 = s.mos("M5", 320, 110, "pmos", w=320, l=1.86, nf=160, body="VDD")
 for m in (m6, m5):
     s.wire(m["top"], (m["top"][0], VDD))
 s.wire(m6["g"], m5["g"])
@@ -26,9 +26,9 @@ s.isource((90, 170), (90, VSS), "Ibias", "외부", ext=True)
 m1 = s.mos("M1", 200, 240, "pmos", w=128, l=0.72, nf=64, body="tail", gate_port="inn")
 m2 = s.mos("M2", 480, 240, "pmos", flip=True, w=128, l=0.72, nf=64, body="tail", gate_port="inp")
 bus = 190
-s.wire(m5["bot"], (320, bus)); s.dot(320, bus)
+s.wire(m5["bot"], (340, bus)); s.dot(340, bus)
 s.wire(m1["top"], (220, bus), (460, bus), m2["top"])
-s.label(320, bus - 6, "tail")
+s.label(340, bus - 6, "tail")
 
 m3 = s.mos("M3", 240, 370, "nmos", flip=True, w=8, l=2.05, nf=4, body="VSS")
 m4 = s.mos("M4", 440, 370, "nmos", w=8, l=2.05, nf=4, body="VSS")

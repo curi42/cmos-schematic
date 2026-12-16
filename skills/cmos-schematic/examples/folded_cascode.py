@@ -19,10 +19,8 @@ rows = [("pmos", 110, "M3", "M4", "vb1", "20/0.5 µm"),
         ("nmos", 450, "M9", "M10", "a", "5/1 µm")]
 left, right = [], []
 for kind, y, nl, nr, bias, size in rows:
-    ml = s.mos(nl, L - 20, y, kind, size=size)
-    mr = s.mos(nr, R + 20, y, kind, flip=True, size=size)
-    s.wire(ml["g"], (ml["g"][0] - 20, y)); s.label(ml["g"][0] - 20, y, bias, "left")
-    s.wire(mr["g"], (mr["g"][0] + 20, y)); s.label(mr["g"][0] + 20, y, bias, "right")
+    ml = s.mos(nl, L - 20, y, kind, size=size, gate=bias)
+    mr = s.mos(nr, R + 20, y, kind, flip=True, size=size, gate=bias)
     left.append(ml); right.append(mr)
 for col in (left, right):
     s.wire(col[0]["top"], (col[0]["top"][0], VDD))
@@ -32,21 +30,18 @@ for col in (left, right):
 
 # fold nodes P, Q and the input pair
 FOLD = 170
-m1 = s.mos("M1", 310, 290, "nmos", size="10/0.5 µm")
-m2 = s.mos("M2", 570, 290, "nmos", flip=True, size="10/0.5 µm")
+m1 = s.mos("M1", 310, 290, "nmos", size="10/0.5 µm", gate_port="inp")
+m2 = s.mos("M2", 570, 290, "nmos", flip=True, size="10/0.5 µm", gate_port="inn")
 s.wire(m1["top"], (330, FOLD), (L, FOLD)); s.dot(L, FOLD)
 s.wire(m2["top"], (550, FOLD), (R, FOLD)); s.dot(R, FOLD)
 s.label(265, FOLD, "P", "above"); s.label(615, FOLD, "Q", "above")
-s.wire(m1["g"], (260, 290)); s.port(260, 290, "inp", "left")
-s.wire(m2["g"], (620, 290)); s.port(620, 290, "inn", "right")
 
 # tail
 bus = 350
 s.wire(m1["bot"], (330, bus), (550, bus), m2["bot"])
-m11 = s.mos("M11", 420, 420, "nmos", size="20/1 µm")
+m11 = s.mos("M11", 420, 420, "nmos", size="20/1 µm", gate="vb4")
 s.wire(m11["top"], (440, bus)); s.dot(440, bus)
 s.wire(m11["bot"], (440, VSS))
-s.wire(m11["g"], (370, 420)); s.label(370, 420, "vb4", "left")
 
 # node a (mirror gate), output
 s.label(L, 290, "a", "left")   # named node: label only, no dot (not a junction)

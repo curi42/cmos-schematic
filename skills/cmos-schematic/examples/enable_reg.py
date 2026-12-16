@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from schem import Schematic  # noqa: E402
 
 s = Schematic("인에이블 레지스터 (MUX + D-FF)")
-m = s.mux("MUX1", 160, 80, 2)
+m = s.mux("MUX1", 160, 60, 2)
 f = s.ff("FF1", 300, 70, "dff", qb=False, reset=True)
 
 s.wire(m["in1"], (60, m["in1"][1])); s.port(60, m["in1"][1], "D", "left")

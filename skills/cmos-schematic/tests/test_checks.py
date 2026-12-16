@@ -348,6 +348,60 @@ class Cells(unittest.TestCase):
         self.assertTrue(has(out, "핀 vdd이(가) 여기서 안 쓰임"), out)
 
 
+def folded(*muts):
+    """examples/folded_cascode.py with (old, new) text replacements applied."""
+    src = (EX / "folded_cascode.py").read_text(encoding="utf-8").split("if __name__")[0]
+    for a, b in muts:
+        assert a in src, a
+        src = src.replace(a, b)
+    g = {"__name__": "x", "__file__": str(EX / "folded_cascode.py")}
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(compile(src, "folded", "exec"), g)
+    return problems(g["s"])
+
+
+class Textbook(unittest.TestCase):
+    def test_clean(self):
+        self.assertEqual(folded(), [])
+
+    def test_pair_gates_same_side(self):
+        out = folded(('m2 = s.mos("M2", 570, 290, "nmos", flip=True,', 'm2 = s.mos("M2", 590, 290, "nmos",'))
+        self.assertTrue(has(out, "게이트가 같은 쪽"), out)
+
+    def test_tail_off_centre(self):
+        out = folded(('m11 = s.mos("M11", 420, 420,', 'm11 = s.mos("M11", 360, 420,'),
+                     ('s.wire(m11["top"], (440, bus)); s.dot(440, bus)', 's.wire(m11["top"], (380, bus)); s.dot(380, bus)'),
+                     )
+        self.assertTrue(has(out, "가운데에 있지 않음"), out)
+
+    def test_port_in_middle_of_branch(self):
+        out = folded(('s.wire((R, 290), (860, 290)); s.dot(R, 290); s.dot(820, 290)\ns.port(860, 290, "out", "right")\n'
+                      's.cap((820, 290), (820, VSS), "CL", "1 pF")', 's.port(R, 290, "out", "right")'))
+        self.assertTrue(has(out, '"out"이(가) 선 중간'), out)
+
+    def test_wiggly_route(self):
+        out = folded(('s.wire(m1["top"], (330, FOLD), (L, FOLD))',
+                      's.wire(m1["top"], (330, 230), (310, 230), (310, 200), (290, 200), (290, FOLD), (L, FOLD))'))
+        self.assertTrue(has(out, "꾸불꾸불"), out)
+
+    def test_branches_not_mirrored(self):
+        out = folded(("L, R = 200, 680", "L, R = 200, 720"))
+        self.assertTrue(has(out, "좌우 대칭이 아님"), out)
+
+    def test_wire_just_under_size_text(self):
+        out = folded(('s.wire(m11["bot"], (440, VSS))',
+                      's.wire(m11["bot"], (440, VSS)); s.wire((350, 310), (390, 310)); s.label(390, 310, "zz", "right")'))
+        self.assertTrue(has(out, "소자 글자가 선에 너무 붙음"), out)
+
+    def test_rail_name_upper_and_m_text(self):
+        s = Schematic("t")
+        s.mos("M1", 100, 100, "nmos", w=4, l=3, m=12)
+        s.rail(40, 40, 200, "vcce")
+        svg = s.svg()
+        self.assertIn(">VCCE<", svg)
+        self.assertIn("4/3 µm, m=12", svg)
+
+
 class Examples(unittest.TestCase):
     def test_all_examples_pass(self):
         for f in sorted(EX.glob("*.py")):

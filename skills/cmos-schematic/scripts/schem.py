@@ -100,6 +100,7 @@ def _boxes_overlap(a, b, pad=1.0):
 GRID = 10
 TEXT_GAP = 3                                     # min clearance between a label and a wire
 GATE_STUB = 20                                   # gate tie: straight wire from the gate pin to its label / port
+DEV_TEXT_GAP = 4                                 # min clearance around a device's name / size text
 PAIR_GAP = 160                                   # min lead-to-lead distance of a facing MOS pair
 TOL = 0.05
 
@@ -295,7 +296,7 @@ class Schematic:
         """Horizontal supply line with its name on the left (VDD on top, VSS/GND at the bottom)."""
         self.wire((x1, y), (x2, y), cls="w rail")
         self.wires[-1]["rail"] = name
-        self.text(x1 - 8, y + 5, name, "net", "end", tok=self._ref(kind="wire", wid=len(self.wires) - 1))
+        self.text(x1 - 8, y + 5, name.upper(), "net", "end", tok=self._ref(kind="wire", wid=len(self.wires) - 1))
         self.rails.append((y, min(x1, x2), max(x1, x2), name))
 
     def port(self, x, y, name, side="left"):
@@ -330,7 +331,7 @@ class Schematic:
         self.tags.append(((x, y), name))
         tok = self._ref(kind="pt", xy=(x, y))
         self.parts.append(f'<line class="w rail"{tok} x1="{x - 12:g}" y1="{y:g}" x2="{x + 12:g}" y2="{y:g}"/>')
-        self.text(x, y - 8, name, "net", "middle", tok=tok)
+        self.text(x, y - 8, name.upper(), "net", "middle", tok=tok)
         self._track((x - 12, y), (x + 12, y))
 
     # ---------- devices ----------
@@ -368,7 +369,7 @@ class Schematic:
         w, l (µm), nf, m: sizes as numbers. The size text is made from them (unless size is
         given) and the netlist comparison checks them against the netlist's w/l/nf(ng)/m."""
         if not size and w is not None and l is not None:
-            size = f"{w:g}/{l:g} µm" + (f"\n{nf:g}핑거" if nf else "") + (f" ×{m:g}" if m else "")
+            size = f"{w:g}/{l:g} µm" + (f"\n{nf:g}핑거" if nf else "") + (f", m={m:g}" if m else "")
         s = -1 if flip else 1
         g = []
         ch = cx
@@ -1327,6 +1328,91 @@ class Schematic:
                 arg = "gate_port" if pts[names[0]][1] == "port" else "gate"
                 out.append(f'[규칙] {d["name"]}.g → "{nm}" 연결이 표준 모양이 아님 (게이트에서 바깥쪽으로 곧게 '
                            f'{GATE_STUB} px, 이름은 선 끝 바깥쪽 "{want_side}") → mos(..., {arg}="{nm}")로 그리세요')
+        # 7d. differential pairs: gates mirrored, tail centred, loads mirrored about the pair's axis
+        T = self._dev_terms(C)
+        def tnet(di, r):
+            return T.get(di, {}).get(r, (None, None))[0]
+        lead = lambda d: d["pins"]["d"][0]                  # x of the drain / source lead line
+        Mi = [di for di, d in enumerate(self.devs) if d["typ"] == "M"]
+        for ia, a_ in enumerate(Mi):
+            for b_ in Mi[ia + 1:]:
+                A_, B_ = self.devs[a_], self.devs[b_]
+                sa, sb = tnet(a_, "s"), tnet(b_, "s")
+                if (A_["kind"] != B_["kind"] or A_["pins"]["g"][1] != B_["pins"]["g"][1] or sa is None
+                        or sa != sb or sa.lower() in supply or tnet(a_, "g") == tnet(b_, "g")
+                        or tnet(a_, "d") == tnet(b_, "d")):
+                    continue
+                if lead(A_) > lead(B_):
+                    a_, b_, A_, B_ = b_, a_, B_, A_
+                ax2 = lead(A_) + lead(B_)                   # twice the axis x
+                face = lambda d: "left" if d["pins"]["g"][0] < lead(d) else "right"
+                if face(A_) == face(B_):
+                    out.append(f'[규칙] 차동쌍 {A_["name"]}·{B_["name"]}의 게이트가 같은 쪽({face(A_)})을 봄 → '
+                               f'오른쪽 소자에 flip=True를 줘 좌우 거울로 (둘 다 바깥 또는 둘 다 안쪽)')
+                tails = [di for di in Mi if di not in (a_, b_) and sa in (tnet(di, "d"), tnet(di, "s"))]
+                for di in tails:
+                    x = lead(self.devs[di])
+                    if abs(2 * x - ax2) > 10:
+                        out.append(f'[규칙] tail {self.devs[di]["name"]}이(가) 차동쌍 {A_["name"]}·{B_["name"]} 가운데에 있지 않음: '
+                                   f'리드 x={x:g}, 축 x={ax2 / 2:g} → 소자를 옮겨 리드가 축 위에 오게')
+                na, nb = tnet(a_, "d"), tnet(b_, "d")
+                ld_a = [di for di in Mi if di not in (a_, b_) and na in (tnet(di, "d"), tnet(di, "s"))]
+                ld_b = [di for di in Mi if di not in (a_, b_) and nb in (tnet(di, "d"), tnet(di, "s"))]
+                for ca in ld_a:
+                    C_ = self.devs[ca]
+                    mates = [self.devs[cb] for cb in ld_b if self.devs[cb]["kind"] == C_["kind"]
+                             and self.devs[cb]["pins"]["g"][1] == C_["pins"]["g"][1]]
+                    if mates and not any(abs(lead(C_) + lead(m_) - ax2) <= 10 for m_ in mates):
+                        m_ = mates[0]
+                        out.append(f'[규칙] 좌우 대칭이 아님: {C_["name"]}(x={lead(C_):g})·{m_["name"]}(x={lead(m_):g})이(가) '
+                                   f'차동쌍 {A_["name"]}·{B_["name"]}의 축 x={ax2 / 2:g}에서 같은 거리가 아님 '
+                                   f'→ 양쪽 간격을 같게 (사이에 다른 소자를 끼우지 말 것)')
+        # 7e. ports sit at the free end of their own wire (or right on a pin), never in a line's middle
+        for k, (xy, kind, info) in enumerate(pts):
+            if kind != "port":
+                continue
+            arms = 0
+            for p_, q_, wi in segs:
+                if wi in rail_w or not _on_seg(xy, p_, q_):
+                    continue
+                arms += 1 if (_same(xy, p_) or _same(xy, q_)) else 2
+            arms += sum(1 for xy2, k2, _ in pts if k2 == "pin" and _same(xy2, xy))
+            if arms > 1:
+                out.append(f'[규칙] port "{info}"이(가) 선 중간·접점 위에 있음 {_xy(xy)} → 노드에 점을 찍고 '
+                           f'가로선을 따로 빼서 그 끝에 port (출력은 오른쪽 끝으로)')
+        # 7f. wiggly routes: a run between two real nodes with 3+ bends, or a short zig-zag
+        node_pts = [xy for xy, kind, _ in pts]
+        ends = {}
+        for i, (p_, q_, wi) in enumerate(segs):
+            if wi in rail_w:
+                continue
+            for e in (p_, q_):
+                ends.setdefault(_xy(e), []).append(i)
+        corner = {}
+        for key, lst in ends.items():
+            xy = lst and (segs[lst[0]][0] if _xy(segs[lst[0]][0]) == key else segs[lst[0]][1])
+            if len(lst) != 2 or any(_same(xy, n) for n in node_pts):
+                continue
+            if any(_on_seg(xy, p_, q_) and not (_same(xy, p_) or _same(xy, q_)) for p_, q_, _ in segs):
+                continue
+            (p1, q1, _), (p2, q2, _) = segs[lst[0]], segs[lst[1]]
+            v1, v2 = abs(p1[0] - q1[0]) < TOL, abs(p2[0] - q2[0]) < TOL
+            corner[key] = (lst, v1 != v2)
+        chain = _UF(nS)
+        for lst, _ in corner.values():
+            chain.union(lst[0], lst[1])
+        runs = {}
+        for key, (lst, bend) in corner.items():
+            if bend:
+                runs.setdefault(chain.find(lst[0]), []).append(key)
+        for r, keys in runs.items():
+            short = any(math.hypot(segs[i][0][0] - segs[i][1][0], segs[i][0][1] - segs[i][1][1]) < 3 * GRID
+                        and all(_xy(e) in corner and corner[_xy(e)][1] for e in segs[i][:2])
+                        for i in range(nS) if chain.find(i) == r)
+            if len(keys) >= 4 or short:
+                why = f"꺾임 {len(keys)}번" if len(keys) >= 4 else "30 px보다 짧은 계단"
+                out.append(f'[규칙] 꾸불꾸불한 선({why}): 꺾이는 곳 {", ".join(keys)} → 한두 번만 꺾이게. '
+                           f'드레인에서 세로로 나와 가로 한 번으로 옆 branch에 닿도록 소자 위치를 맞추세요')
         # 7b. a label repeating the port name on the same drawn piece of wire
         port_at = {}
         for k, (xy, kind, info) in enumerate(pts):
@@ -1597,6 +1683,13 @@ class Schematic:
                 if _seg_hits_box(p, q, wide, pad=0):
                     out.append(f'[겹침] 글자가 선에 닿음(또는 {TEXT_GAP} px 안으로 붙음): "{s}" (선 {_xy(p)}→{_xy(q)})')
                     break
+            if owner and owner in self._dev_names():
+                box4 = (b[0] - DEV_TEXT_GAP, b[1] - DEV_TEXT_GAP, b[2] + DEV_TEXT_GAP, b[3] + DEV_TEXT_GAP)
+                for p, q, o in self.segs:
+                    if o != owner and _seg_hits_box(p, q, box4, pad=0) and not _seg_hits_box(p, q, b, pad=0):
+                        out.append(f'[겹침] 소자 글자가 선에 너무 붙음({DEV_TEXT_GAP} px 안): "{s}" (선 {_xy(p)}→{_xy(q)}) '
+                                   f'→ 소자나 선을 옮기세요')
+                        break
             for bb, o in self.bodies:
                 if o == owner and o:
                     continue
@@ -1615,6 +1708,9 @@ class Schematic:
         if self.rails and any(o == "gnd" for _, o in self.bodies):
             out.append("[겹침] 레일이 있는데 접지 기호(gnd)도 씀 → 낮은 전위는 VSS/GND 레일 하나로 잇는 것이 원칙")
         return out + self.check_rules()
+
+    def _dev_names(self):
+        return {d["name"] for d in self.devs if d["typ"] in "MQRCLDIVG"}
 
     def _bounds(self):
         xs = [p[0] for p in self.pts]

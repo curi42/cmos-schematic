@@ -13,7 +13,7 @@ VDD, VSS = 50, 470
 
 # bias mirror: M6 diode-connected, M5 tail source
 m6 = s.mos("M6", 110, 110, "pmos", flip=True, w=24, l=0.53, nf=12, body="VDD")
-m5 = s.mos("M5", 300, 110, "pmos", w=96, l=0.53, nf=48, body="VDD")
+m5 = s.mos("M5", 320, 110, "pmos", w=96, l=0.53, nf=48, body="VDD")
 s.wire(m6["top"], (m6["top"][0], VDD))
 s.wire(m5["top"], (m5["top"][0], VDD))
 s.wire(m6["g"], m5["g"])
