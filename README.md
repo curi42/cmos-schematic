@@ -26,3 +26,7 @@ claude plugin install cmos-schematic@cmos-schematic-local
 ```
 
 예제 다시 그리기: `for f in skills/cmos-schematic/examples/*.py; do python3 $f gallery/$(basename $f .py); done; rm -f gallery/*.svg`
+
+## 라이선스
+
+MIT (`LICENSE`)
