@@ -14,18 +14,15 @@ VDD, VSS = 40, 660
 XL, XR = 300, 500                    # left / right stack lines, axis at x = 400
 TAIL = 530
 # top to bottom: PMOS mirror (gate a), PMOS cascode (vb3), NMOS cascode (vb2), input pair
-rows = [("pmos", 110, "M7", "M8", "a"),
-        ("pmos", 230, "M5", "M6", "vb3"),
-        ("nmos", 350, "M3", "M4", "vb2"),
-        ("nmos", 470, "M1", "M2", None)]
+rows = [("pmos", 110, "M7", "M8", dict(gate="a"), dict(gate="a")),
+        ("pmos", 230, "M5", "M6", dict(gate="vb3"), dict(gate="vb3")),
+        ("nmos", 350, "M3", "M4", dict(gate="vb2"), dict(gate="vb2")),
+        ("nmos", 470, "M1", "M2", dict(gate_port="inp"), dict(gate_port="inn"))]
 L, R = [], []
-for kind, cy, nl, nr, gate in rows:
+for kind, cy, nl, nr, gl, gr in rows:
     body = "VDD" if kind == "pmos" else "VSS"
-    ml = s.mos(nl, XL - 20, cy, kind, w=20, l=0.5, body=body)              # gate faces left
-    mr = s.mos(nr, XR + 20, cy, kind, flip=True, w=20, l=0.5, body=body)   # gate faces right
-    if gate:
-        s.wire(ml["g"], (ml["g"][0] - 20, cy)); s.label(ml["g"][0] - 20, cy, gate, "left")
-        s.wire(mr["g"], (mr["g"][0] + 20, cy)); s.label(mr["g"][0] + 20, cy, gate, "right")
+    ml = s.mos(nl, XL - 20, cy, kind, w=20, l=0.5, body=body, **gl)        # gate faces left
+    mr = s.mos(nr, XR + 20, cy, kind, flip=True, w=20, l=0.5, body=body, **gr)  # gate faces right
     L.append(ml); R.append(mr)
 for col, x in ((L, XL), (R, XR)):
     s.wire(col[0]["top"], (x, VDD))
@@ -34,8 +31,6 @@ for col, x in ((L, XL), (R, XR)):
 s.label(XL, 290, "a", "right")                    # diode side of the PMOS mirror
 
 # inputs from the outside, tail on the axis
-s.wire(L[3]["g"], (210, 470)); s.port(210, 470, "inp", "left")
-s.wire(R[3]["g"], (590, 470)); s.port(590, 470, "inn", "right")
 s.wire(L[3]["bot"], (XL, TAIL), (XR, TAIL), R[3]["bot"])
 m9 = s.mos("M9", 380, 590, "nmos", w=40, l=0.5, body="VSS")
 s.wire(m9["top"], (400, TAIL)); s.dot(400, TAIL); s.label(400, TAIL, "tail", "above")

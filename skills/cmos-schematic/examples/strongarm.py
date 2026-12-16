@@ -29,22 +29,18 @@ for right in (False, True):
     SL = X(420, right)                      # stack line
     a = s.mos(mp, X(440, right), 110, "pmos", flip=not f, w=2, body="VDD", **SZ)
     b = s.mos(mn, X(440, right), 250, "nmos", flip=not f, w=2, body="VSS", **SZ)
-    c = s.mos(mi, X(400, right), 410, "nmos", flip=f, w=4, body="VSS", **SZ)
+    c = s.mos(mi, X(400, right), 410, "nmos", flip=f, w=4, body="VSS", gate_port=vin, **SZ)
     s.wire(a["top"], (SL, VDD))
     s.wire(a["bot"], b["top"])
     s.wire(b["bot"], c["top"])
     # cross-coupled gates: one short vertical wire per side, named by the other side's output
     s.wire(a["g"], b["g"])
     s.label(a["g"][0], ON, cross, "left" if right else "right")
-    # input from the outside
-    s.wire(c["g"], (X(330, right), 410)); s.port(X(330, right), 410, vin, "right" if right else "left")
     # reset PMOS on the output node and on the p/q node, outside the stack
-    r1 = s.mos(mr_out, X(200, right), 110, "pmos", flip=f, w=1, body="VDD", **SZ)
-    r2 = s.mos(mr_node, X(20, right), 110, "pmos", flip=f, w=1, body="VDD", **SZ)
+    r1 = s.mos(mr_out, X(200, right), 110, "pmos", flip=f, w=1, body="VDD", gate="clk", **SZ)
+    r2 = s.mos(mr_node, X(20, right), 110, "pmos", flip=f, w=1, body="VDD", gate="clk", **SZ)
     for r in (r1, r2):
         s.wire(r["top"], (r["top"][0], VDD))
-        s.wire(r["g"], (r["g"][0] + (20 if right else -20), 110))
-        s.label(r["g"][0] + (20 if right else -20), 110, "clk", "right" if right else "left")
     s.wire(r1["bot"], (X(220, right), ON), (SL, ON)); s.dot(SL, ON); s.dot(X(220, right), ON)
     s.wire((X(220, right), ON), (X(160, right), ON)); s.port(X(160, right), ON, out, "right" if right else "left")
     s.wire(r2["bot"], (X(40, right), NODE), (SL, NODE)); s.dot(SL, NODE)
@@ -52,10 +48,9 @@ for right in (False, True):
     s.wire(c["bot"], (X(420, right), TAIL))
 
 s.wire((420, TAIL), (620, TAIL))
-m0 = s.mos("M0", 500, 550, "nmos", w=8, body="VSS", **SZ)
+m0 = s.mos("M0", 500, 550, "nmos", w=8, body="VSS", gate="clk", **SZ)
 s.wire(m0["top"], (AX, TAIL)); s.dot(AX, TAIL); s.label(AX, TAIL, "tail", "above")
 s.wire(m0["bot"], (AX, VSS))
-s.wire(m0["g"], (450, 550)); s.label(450, 550, "clk", "left")
 
 s.rail(VDD, 0, 1040, "VDD")
 s.rail(VSS, 0, 1040, "VSS")

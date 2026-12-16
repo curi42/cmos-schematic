@@ -192,7 +192,7 @@ class Diagnosis(unittest.TestCase):
 
     def test_wrong_gate_blames_only_that_gate(self):
         s = ota5t(('s.wire(m3["g"], m4["g"])', 's.wire(m3["g"], m4["g"])'),
-                  ('s.port(m2["g"][0] + 40, 240, "inn", side="right")', 's.port(m2["g"][0] + 40, 240, "inp", side="right")'))
+                  ('gate_port="inn")', 'gate_port="inp")'))
         out, _ = nl_problems(s)
         joined = " ".join(out)
         self.assertNotIn("M3.", joined)
@@ -288,6 +288,26 @@ class Placement(unittest.TestCase):
             s = Schematic("t")
             s.mos("M1", 200, 200, "nmos"); s.mos("M2", x2, 200, "nmos", flip=True)
             self.assertEqual(has(problems(s), "마주 보는 짝"), bad, x2)
+
+    def test_gate_tie_standard(self):
+        def one(how):
+            s = Schematic("t")
+            m = s.mos("M1", 200, 200, "nmos", gate="vb" if how == "api" else None)
+            g = m["g"]
+            if how == "long":
+                s.wire(g, (g[0] - 40, 200)); s.label(g[0] - 40, 200, "vb", "left")
+            elif how == "bent":
+                s.wire(g, (g[0] - 20, 200), (g[0] - 20, 230)); s.label(g[0] - 20, 230, "vb", "left")
+            elif how == "side":
+                s.wire(g, (g[0] - 20, 200)); s.label(g[0] - 20, 200, "vb", "right")
+            return has(problems(s), "표준 모양이 아님")
+        self.assertFalse(one("api"))
+        for how in ("long", "bent", "side"):
+            self.assertTrue(one(how), how)
+        s = Schematic("t")                     # gate wired to another device: not a tie, free shape
+        a = s.mos("M1", 200, 200, "nmos"); b = s.mos("M2", 400, 200, "nmos")
+        s.wire(a["g"], (150, 200), (150, 260), (350, 260), (350, 200), b["g"])
+        self.assertFalse(has(problems(s), "표준 모양이 아님"))
 
     def test_label_repeating_port(self):
         s = Schematic("t")

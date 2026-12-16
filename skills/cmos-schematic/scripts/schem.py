@@ -99,6 +99,7 @@ def _boxes_overlap(a, b, pad=1.0):
 
 GRID = 10
 TEXT_GAP = 3                                     # min clearance between a label and a wire
+GATE_STUB = 20                                   # gate tie: straight wire from the gate pin to its label / port
 PAIR_GAP = 160                                   # min lead-to-lead distance of a facing MOS pair
 TOL = 0.05
 
@@ -224,6 +225,8 @@ class Schematic:
         self.devs: List[dict] = []                      # {"name", "typ", "kind", "pins", ...}
         self.ports: List[Tuple] = []                    # (xy, name)
         self.labels: List[Tuple] = []                   # (xy, name)
+        self._lside: List[str] = []                     # side of each label / port text
+        self._pside: List[str] = []
         self.dots: List[Tuple] = []                     # xy
         self.tags: List[Tuple] = []                     # (xy, name) gnd / supply symbols
         self._refs: List[dict] = []                     # placeholders for data-net attributes
@@ -273,6 +276,7 @@ class Schematic:
         """Net name for the wire (or terminal) at point (x, y). side: right | left | above | below.
         Labels with the same name are the same net, even without a wire between them."""
         self.labels.append(((x, y), s))
+        self._lside.append(side)
         tok = self._ref(kind="pt", xy=(x, y))
         if side == "right":
             self.text(x + 6, y - 5, s, "net", "start", tok=tok)
@@ -297,6 +301,7 @@ class Schematic:
     def port(self, x, y, name, side="left"):
         """Open circle terminal (input/output) with its name outside. Names the net it sits on."""
         self.ports.append(((x, y), name))
+        self._pside.append(side)
         tok = self._ref(kind="pt", xy=(x, y))
         self.parts.append(f'<circle class="port"{tok} cx="{x:g}" cy="{y:g}" r="4"/>')
         self._track((x - 4, y - 4), (x + 4, y + 4))
@@ -329,9 +334,29 @@ class Schematic:
         self._track((x - 12, y), (x + 12, y))
 
     # ---------- devices ----------
+    def mos(self, *args, gate=None, gate_port=None, **kw):
+        """MOSFET. mos(name, cx, cy, kind="nmos", flip=False, size="", label_side=None, bulk=None,
+        body=None, ext=False, w=None, l=None, nf=None, m=None, gate=None, gate_port=None).
+        gate="vb1": gate tied to a net label, gate_port="inp": gate tied to a port — both drawn the
+        standard way: a straight wire GATE_STUB (20 px) out from the gate pin, name outside its end.
+        Use these whenever the gate goes only to a label or a port (the rule check requires that shape).
+        """
+        t = self._mos(*args, **kw)
+        if gate is not None or gate_port is not None:
+            g = t["g"]
+            sgn = 1 if g[0] > t["d"][0] else -1             # +1: gate faces right
+            end = (g[0] + GATE_STUB * sgn, g[1])
+            self.wire(g, end)
+            side = "right" if sgn > 0 else "left"
+            if gate_port is not None:
+                self.port(*end, gate_port, side)
+            else:
+                self.label(*end, gate, side)
+        return t
+
     @_device("M")
-    def mos(self, name, cx, cy, kind="nmos", flip=False, size="", label_side=None, bulk=None,
-            body=None, ext=False, w=None, l=None, nf=None, m=None):
+    def _mos(self, name, cx, cy, kind="nmos", flip=False, size="", label_side=None, bulk=None,
+             body=None, ext=False, w=None, l=None, nf=None, m=None):
         """MOSFET. Gate faces left (right if flip=True).
         Returns terminals: g, top, bot (and d, s). nmos: top = drain, bot = source.
         pmos: top = source, bot = drain. Leads end 40 px above/below cy, 20 px beside the channel.
@@ -1269,6 +1294,39 @@ class Schematic:
             if not between and gap < PAIR_GAP:
                 out.append(f'[규칙] 마주 보는 짝 {a["name"]}·{b["name"]} 사이가 좁음: 리드 간격 {gap:g} px '
                            f'→ {PAIR_GAP} px 이상 벌리세요 (가운데에 두 소자 이름·크기와 tail 자리가 필요)')
+        # 7c. a gate going only to a label / port: straight GATE_STUB wire outward, name outside its end
+        idx = {"label": 0, "port": 0}
+        side_of = {}
+        for k, (xy, kind, info) in enumerate(pts):
+            if kind == "label":
+                side_of[k] = self._lside[idx["label"]]; idx["label"] += 1
+            elif kind == "port":
+                side_of[k] = self._pside[idx["port"]]; idx["port"] += 1
+        members = {}
+        for i in range(nS + len(pts)):
+            members.setdefault(geo.find(i), []).append(i)
+        for k, (xy, kind, info) in enumerate(pts):
+            if kind != "pin" or info[1] != "g" or self.devs[info[0]]["typ"] != "M":
+                continue
+            d = self.devs[info[0]]
+            grp = members[geo.find(nS + k)]
+            others = [pts[i - nS] for i in grp if i >= nS and i != nS + k]
+            if any(o[1] in ("pin", "tag") for o in others) or any(segs[i][2] in rail_w for i in grp if i < nS):
+                continue
+            names = [(i - nS) for i in grp if i >= nS and pts[i - nS][1] in ("label", "port")]
+            if not names:
+                continue
+            sgn = 1 if xy[0] > d["pins"]["d"][0] else -1
+            end = (xy[0] + GATE_STUB * sgn, xy[1])
+            want_side = "right" if sgn > 0 else "left"
+            sg = [segs[i] for i in grp if i < nS]
+            ok = (len(sg) == 1 and {_xy(sg[0][0]), _xy(sg[0][1])} == {_xy(xy), _xy(end)}
+                  and len(names) == 1 and _same(pts[names[0]][0], end) and side_of[names[0]] == want_side)
+            if not ok:
+                nm = pts[names[0]][2]
+                arg = "gate_port" if pts[names[0]][1] == "port" else "gate"
+                out.append(f'[규칙] {d["name"]}.g → "{nm}" 연결이 표준 모양이 아님 (게이트에서 바깥쪽으로 곧게 '
+                           f'{GATE_STUB} px, 이름은 선 끝 바깥쪽 "{want_side}") → mos(..., {arg}="{nm}")로 그리세요')
         # 7b. a label repeating the port name on the same drawn piece of wire
         port_at = {}
         for k, (xy, kind, info) in enumerate(pts):

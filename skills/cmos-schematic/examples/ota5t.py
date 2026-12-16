@@ -26,17 +26,13 @@ s.wire((m6["bot"][0], 210), (40, 210)); s.port(40, 210, "ibias", side="left")
 s.isource((m6["bot"][0], 210), (m6["bot"][0], VSS), "Ibias", "외부", ext=True)
 
 # input pair (body tied to tail)
-m1 = s.mos("M1", 200, 240, "pmos", w=160, l=0.47, nf=80, body="tail")
-m2 = s.mos("M2", 480, 240, "pmos", flip=True, w=160, l=0.47, nf=80, body="tail")
+m1 = s.mos("M1", 200, 240, "pmos", w=160, l=0.47, nf=80, body="tail", gate_port="inp")
+m2 = s.mos("M2", 480, 240, "pmos", flip=True, w=160, l=0.47, nf=80, body="tail", gate_port="inn")
 bus = 190
 s.wire(m5["bot"], (m5["bot"][0], bus))
 s.wire(m1["top"], (m1["top"][0], bus), (m2["top"][0], bus), m2["top"])
 s.dot(m5["bot"][0], bus)
 s.label(m5["bot"][0], bus - 6, "tail")
-s.wire(m1["g"], (m1["g"][0] - 40, 240))
-s.port(m1["g"][0] - 40, 240, "inp", side="left")
-s.wire(m2["g"], (m2["g"][0] + 40, 240))
-s.port(m2["g"][0] + 40, 240, "inn", side="right")
 
 # mirror load
 m3 = s.mos("M3", 240, 370, "nmos", flip=True, w=8, l=1.45, nf=4, body="VSS")
