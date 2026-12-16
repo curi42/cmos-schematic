@@ -1,0 +1,20 @@
+* Fully differential folded-cascode OTA with resistive CM sensing and a CMFB amplifier
+* (reference for examples/fd_fc_cmfb.py). cmfb_amp is a cell, only its pins matter here.
+.subckt cmfb_amp inp inn ibias out vdd vss
+.ends
+.subckt fd_fc_cmfb inp inn outp outn vcm vb1 vb2 vb3 vb4 ibias vdd vss
+MM11 tail vb4 vss vss nmos w=20u l=1u
+MM1 p inp tail vss nmos w=10u l=0.5u
+MM2 q inn tail vss nmos w=10u l=0.5u
+MM3 p cmfb vdd vdd pmos w=20u l=0.5u
+MM5 outn vb1 p vdd pmos w=10u l=0.5u
+MM7 outn vb2 r vss nmos w=5u l=0.5u
+MM9 r vb3 vss vss nmos w=5u l=1u
+MM4 q cmfb vdd vdd pmos w=20u l=0.5u
+MM6 outp vb1 q vdd pmos w=10u l=0.5u
+MM8 outp vb2 t vss nmos w=5u l=0.5u
+MM10 t vb3 vss vss nmos w=5u l=1u
+RRC1 outp cm 100k
+RRC2 outn cm 100k
+XACM cm vcm ibias cmfb vdd vss cmfb_amp
+.ends

@@ -15,7 +15,7 @@ NL = EX / "netlists"
 sys.path.insert(0, str(HERE.parent / "scripts"))
 from schem import Schematic  # noqa: E402
 
-NETLISTS = {"inamp": [NL / "inamp.cdl", NL / "ota2s.cdl"]}
+NETLISTS = {"inamp": [NL / "inamp.cdl", NL / "ota2s.cdl"], "ldo": [NL / "ldo.cdl", NL / "ota5t.cdl"]}
 
 
 def inverter(**mut):
@@ -264,6 +264,70 @@ class Shapes(unittest.TestCase):
         self.assertNotRegex(s2.svg(), r'data-net="n\d')
 
 
+class Placement(unittest.TestCase):
+    def pair(self, by_label):
+        """Diff pair whose tail node is joined by wire, or (wrong) only by labels."""
+        s = Schematic("t")
+        m1 = s.mos("M1", 100, 200, "nmos"); m2 = s.mos("M2", 300, 200, "nmos", flip=True)
+        m3 = s.mos("M3", 180, 320, "nmos")
+        if by_label:
+            s.wire(m1["bot"], (120, 260)); s.label(120, 260, "tail", "left")
+            s.wire(m2["bot"], (280, 260)); s.label(280, 260, "tail", "right")
+            s.wire(m3["top"], (200, 270)); s.label(200, 270, "tail", "right")
+        else:
+            s.wire(m1["bot"], (120, 260), (280, 260), m2["bot"])
+            s.wire(m3["top"], (200, 260)); s.dot(200, 260)
+        return problems(s)
+
+    def test_current_path_by_label_only(self):
+        self.assertTrue(has(self.pair(True), "이름표로만 이음"), self.pair(True))
+        self.assertFalse(has(self.pair(False), "이름표로만 이음"), self.pair(False))
+
+    def test_facing_pair_too_close(self):
+        for x2, bad in ((300, True), (400, False)):
+            s = Schematic("t")
+            s.mos("M1", 200, 200, "nmos"); s.mos("M2", x2, 200, "nmos", flip=True)
+            self.assertEqual(has(problems(s), "마주 보는 짝"), bad, x2)
+
+    def test_label_repeating_port(self):
+        s = Schematic("t")
+        s.wire((40, 100), (200, 100)); s.port(200, 100, "out", "right"); s.label(100, 100, "out", "above")
+        self.assertTrue(has(problems(s), "이름표 \"out\"을(를) 또 붙임"))
+        s2 = Schematic("t")                    # same name on a separate piece: joining by name is fine
+        s2.wire((40, 100), (200, 100)); s2.port(200, 100, "out", "right")
+        s2.wire((40, 200), (200, 200)); s2.label(40, 200, "out", "left")
+        self.assertFalse(has(problems(s2), "또 붙임"))
+
+    def test_text_close_to_wire_and_symbol(self):
+        s = Schematic("t")
+        s.wire((100, 100), (300, 100))
+        s.text(60, 120, "abcd", "net")            # ends about 2 px left of the vertical wire below
+        s.wire((92, 110), (92, 140))
+        self.assertTrue(has(problems(s), "선에 닿음"), problems(s))
+        s2 = Schematic("t")
+        s2.block("B", 100, 40, 80, 60)
+        s2.text(65, 70, "abcd", "net")           # right edge 1.4 px short of the box
+        self.assertTrue(has(problems(s2), "기호에 붙음"), problems(s2))
+
+    def test_wire_end_on_middle_of_a_lead(self):
+        s = Schematic("t")
+        s.isource((90, 170), (90, 470), "I1"); s.port(90, 170, "b", "above"); s.gnd(90, 470)
+        s.wire((90, 210), (40, 210)); s.port(40, 210, "a", "left")
+        self.assertTrue(has(problems(s), "리드 중간에 닿음"), problems(s))
+
+
+class Cells(unittest.TestCase):
+    def test_block_pins_against_cell_drawing(self):
+        import runpy as rp
+        ota = rp.run_path(str(EX / "ota5t.py"), run_name="cell")["s"]
+        self.assertEqual(ota.cell_pins(), ["ibias", "inn", "inp", "out", "vdd", "vss"])
+        s = Schematic("t")
+        a = s.amp("A1", 160, 200, cell="ota5t", conn={"ibias": "ibias", "vss": "VSS", "foo": "x"})
+        out = s.check_cells({"ota5t": ota})
+        self.assertTrue(has(out, "핀 foo"), out)
+        self.assertTrue(has(out, "핀 vdd이(가) 여기서 안 쓰임"), out)
+
+
 class Examples(unittest.TestCase):
     def test_all_examples_pass(self):
         for f in sorted(EX.glob("*.py")):
@@ -273,6 +337,8 @@ class Examples(unittest.TestCase):
                 nl = NETLISTS.get(f.stem) or ([NL / (f.stem + ".cdl")] if (NL / (f.stem + ".cdl")).exists() else None)
                 with contextlib.redirect_stdout(io.StringIO()):
                     out = s.save(Path(d) / f.stem, png=False, netlist=nl)
+                    if "ota5t" in g and f.stem == "ldo":
+                        out += s.check_cells({"ota5t": g["ota5t"].s})
                 self.assertEqual(out, [], f.name)
 
 

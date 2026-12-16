@@ -1,4 +1,7 @@
 """Folded-cascode OTA: NMOS input pair folded into PMOS cascodes, low-voltage NMOS cascode mirror.
+Textbook placement: the two cascode branches stand at the outside, the input pair and its tail
+sit in the middle between them, so each drain folds straight into the branch next to it (P, Q)
+and the tail is one short wire. Do not spread the input pair to the edges.
 Shows: outer gates with bias net labels (vb1..vb4) so the middle stays free for the input pair,
 and a net label ("a") instead of a long wire that would cross three bias stubs."""
 import sys

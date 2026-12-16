@@ -1,0 +1,8 @@
+* LDO regulator, top level (reference for examples/ldo.py). The error amplifier is the ota5t
+* cell (pins inp inn ibias out vdd vss), defined in ota5t.cdl.
+.subckt ldo vref vout ibias vdd vss
+XA1 fb vref ibias gate vdd vss ota5t
+MMP vout gate vdd vdd pmos w=1000u l=0.5u
+RR1 vout fb 300k
+RR2 fb vss 100k
+.ends

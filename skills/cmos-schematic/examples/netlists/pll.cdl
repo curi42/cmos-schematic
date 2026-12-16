@@ -1,0 +1,19 @@
+* Charge-pump PLL, top level (reference for examples/pll.py). Each block is a cell;
+* only the cell pin lists matter here (their insides live in their own drawings / netlists).
+.subckt pfd ref fb up dn vdd vss
+.ends
+.subckt cp up dn out ibias vdd vss
+.ends
+.subckt vco vctrl out vdd vss
+.ends
+.subckt div in out vdd vss
+.ends
+.subckt pll ref fout ibias vdd gnd
+XPFD ref fb up dn vdd gnd pfd
+XCP up dn vctrl ibias vdd gnd cp
+CC2 vctrl gnd 1p
+RR1 vctrl x 20k
+CC1 x gnd 20p
+XVCO vctrl fout vdd gnd vco
+XDIV fout fb vdd gnd div
+.ends

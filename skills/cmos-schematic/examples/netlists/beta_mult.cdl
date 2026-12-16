@@ -1,0 +1,12 @@
+* Constant-gm (beta-multiplier) bias with start-up (reference for examples/beta_mult.py)
+.subckt beta_mult iout vdd vss
+MM1 n1 n1 vss vss nmos w=4u l=1u
+MM2 n2 n1 nr vss nmos w=16u l=1u
+RRS nr vss 10k
+MM3 n1 n2 vdd vdd pmos w=8u l=1u
+MM4 n2 n2 vdd vdd pmos w=8u l=1u
+MM5 iout n2 vdd vdd pmos w=8u l=1u
+MMS1 st vss vdd vdd pmos w=1u l=10u
+MMS2 st n1 vss vss nmos w=2u l=1u
+MMS3 n2 st vss vss nmos w=2u l=1u
+.ends

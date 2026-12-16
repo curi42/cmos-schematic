@@ -1,0 +1,14 @@
+* Folded-cascode OTA, PMOS input pair (hand-written reference for examples/fc_pmos.py)
+.subckt fc_pmos inp inn out vb0 vb1 vb2 vb3 vdd vss
+MM0 tail vb0 vdd vdd pmos w=40u l=0.5u
+MM1 p inp tail tail pmos w=20u l=0.5u
+MM2 q inn tail tail pmos w=20u l=0.5u
+MM5 s5 a vdd vdd pmos w=10u l=0.5u
+MM7 a vb1 s5 vdd pmos w=10u l=0.5u
+MM9 a vb2 p vss nmos w=10u l=0.5u
+MM3 p vb3 vss vss nmos w=20u l=0.5u
+MM6 s6 a vdd vdd pmos w=10u l=0.5u
+MM8 out vb1 s6 vdd pmos w=10u l=0.5u
+MM10 out vb2 q vss nmos w=10u l=0.5u
+MM4 q vb3 vss vss nmos w=20u l=0.5u
+.ends

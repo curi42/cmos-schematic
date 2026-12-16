@@ -1,0 +1,14 @@
+* StrongARM latch comparator (reference for examples/strongarm.py)
+.subckt strongarm inp inn clk outp outn vdd vss
+MM0 tail clk vss vss nmos w=8u l=0.13u
+MM1 p inp tail vss nmos w=4u l=0.13u
+MM2 q inn tail vss nmos w=4u l=0.13u
+MM3 outn outp p vss nmos w=2u l=0.13u
+MM4 outp outn q vss nmos w=2u l=0.13u
+MM5 outn outp vdd vdd pmos w=2u l=0.13u
+MM6 outp outn vdd vdd pmos w=2u l=0.13u
+MM7 outn clk vdd vdd pmos w=1u l=0.13u
+MM8 outp clk vdd vdd pmos w=1u l=0.13u
+MM9 p clk vdd vdd pmos w=1u l=0.13u
+MM10 q clk vdd vdd pmos w=1u l=0.13u
+.ends

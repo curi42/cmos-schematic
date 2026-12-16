@@ -98,6 +98,8 @@ def _boxes_overlap(a, b, pad=1.0):
 
 
 GRID = 10
+TEXT_GAP = 3                                     # min clearance between a label and a wire
+PAIR_GAP = 160                                   # min lead-to-lead distance of a facing MOS pair
 TOL = 0.05
 
 
@@ -984,7 +986,7 @@ class Schematic:
         C = self._connect()
         T = self._dev_terms(C)
         order = {"M": "dgsb", "Q": "cbe", "D": "ac", "I": ["p", "n"], "V": ["p", "n"]}
-        lines = [f".subckt {subckt} " + " ".join(sorted({n for xy, n in self.ports}))]
+        lines = [f".subckt {subckt} " + " ".join(self.cell_pins())]
         for di, d in enumerate(self.devs):
             t = T.get(di, {})
             keys = list(order.get(d["typ"], "")) or list(t)
@@ -993,6 +995,34 @@ class Schematic:
             prm = "".join(f" {k}={d[k]:g}" for k in ("w", "l", "nf", "m") if d.get(k) is not None)
             lines.append(f'{d["name"]} {nets} {model}{prm}' + ("  * ext" if d["ext"] else ""))
         return "\n".join(lines + [".ends"])
+
+    def cell_pins(self) -> List[str]:
+        """Pins of this drawing used as a cell: port names + rail / supply / ground names (lower case)."""
+        names = {n for _, n in self.ports} | {r[3] for r in self.rails} | {n for _, n in self.tags}
+        return sorted({n.lower() for n in names})
+
+    def check_cells(self, cells) -> List[str]:
+        """Compare each cell instance (amp/block with cell=) with the cell's own drawing, no netlist
+        needed. cells: {"cell name": Schematic of that cell}. Every pin drawn or named with conn=
+        must be a port / rail of the cell drawing, and every cell pin must be used here."""
+        out = []
+        C = self._connect()
+        T = self._dev_terms(C)
+        cells = {k.lower(): v for k, v in cells.items()}
+        for di, d in enumerate(self.devs):
+            if d["typ"] != "X" or not d.get("cell") or d["cell"].lower() not in cells:
+                continue
+            sheet = cells[d["cell"].lower()]
+            want = set(sheet.cell_pins())
+            have = {k.lower() for k in T.get(di, {})}
+            internal = {n.lower() for _, n in sheet.labels}
+            for p in sorted(have - want):
+                hint = " (셀 그림에서는 이름표뿐 → port()로 바꾸세요)" if p in internal else ""
+                out.append(f'[셀] {d["name"]}: 핀 {p}이(가) 셀 {d["cell"]} 그림의 포트·레일에 없음{hint}')
+            for p in sorted(want - have):
+                out.append(f'[셀] {d["name"]}: 셀 {d["cell"]}의 핀 {p}이(가) 여기서 안 쓰임 '
+                           f'(선으로 잇거나 conn={{"{p}": "넷 이름"}})')
+        return out
 
     # ---------- localisation helpers (for messages) ----------
     def _net_geom(self, C, net):
@@ -1162,7 +1192,14 @@ class Schematic:
                 ok = any(_on_seg(e, p, q) for p, q, wj in segs if wj != wi)
                 ok = ok or any(_same(e, xy) for xy, kind, _ in pts if kind != "dot")
                 ok = ok or any(_same(e, p) for p in w["pts"][1:-1])   # end on its own corner
-                if not ok:
+                lead = [(d["name"], t_) for d in self.devs for a, b, t_ in d["leads"]
+                        if _on_seg(e, a, b) and not _same(e, d["pins"].get(t_, (None, None)))]
+                if not ok and lead:
+                    nm, t_ = lead[0]
+                    out.append(f"[규칙] 선 끝이 {nm}의 리드 중간에 닿음: {_xy(e)} → 연결로 치지 않습니다. "
+                               f"리드 끝 단자 {_xy(self.devs[[d['name'] for d in self.devs].index(nm)]['pins'][t_])}에서 잇거나 "
+                               f"소자 좌표를 옮겨 단자가 그 점에 오게 하세요")
+                elif not ok:
                     out.append(f"[규칙] 끝이 떠 있는 선: {_xy(e)} → 단자·다른 선·port·label에 닿게 하세요")
         for k, (xy, kind, info) in enumerate(pts):
             if on[k] or C["on_lead"][k]:
@@ -1199,7 +1236,54 @@ class Schematic:
                         hit.add(d["name"])
                         out.append(f'[규칙] 선이 {d["name"]}.{t} 리드 위에 겹쳐 지나감: {_xy(p)}→{_xy(q)} '
                                    f"→ 단자 끝({_xy(a)})에서 시작하세요")
-        # 7. one net, several names; duplicate device names; explicit wire net names
+        # 7. signal nodes joined only by a name: names are for bias, mirror gates and clocks
+        #    (pieces that touch only gates/bodies). Two pieces that both carry a drain/source/
+        #    collector/emitter mean the placement forced a jump on a current path (e.g. tail).
+        geo = _UF(nS + len(pts))
+        for x, y in C["edges"]:
+            if x < nS + len(pts) and y < nS + len(pts):
+                geo.union(x, y)
+        supply = {w["rail"].lower() for w in self.wires if w["rail"]} | {n.lower() for _, n in self.tags}
+        pieces = {}
+        for k, (xy, kind, info) in enumerate(pts):
+            if kind == "pin":
+                d, t = self.devs[info[0]], info[1]
+                if d["typ"] in ("M", "Q") and t not in ("g", "b"):
+                    net = self._net_of(C, nS + k)
+                    if net.lower() not in supply:
+                        pieces.setdefault(net, {}).setdefault(geo.find(nS + k), []).append(f'{d["name"]}.{t}')
+        # 7a. facing pair (same row, channels toward each other, gates outward) squeezed together
+        M = [d for d in self.devs if d["typ"] == "M"]
+        for a in M:
+            pa = a["pins"]
+            if pa["g"][0] > pa["d"][0]:
+                continue                                   # left device must have its gate on the left
+            right = [b for b in M if b is not a and b["kind"] == a["kind"] and b["pins"]["g"][1] == pa["g"][1]
+                     and b["pins"]["g"][0] > b["pins"]["d"][0] and b["pins"]["d"][0] > pa["d"][0]]
+            if not right:
+                continue
+            b = min(right, key=lambda b: b["pins"]["d"][0])
+            between = [c for c in M if c is not a and c is not b and c["pins"]["g"][1] == pa["g"][1]
+                       and pa["d"][0] < c["pins"]["d"][0] < b["pins"]["d"][0]]
+            gap = b["pins"]["d"][0] - pa["d"][0]
+            if not between and gap < PAIR_GAP:
+                out.append(f'[규칙] 마주 보는 짝 {a["name"]}·{b["name"]} 사이가 좁음: 리드 간격 {gap:g} px '
+                           f'→ {PAIR_GAP} px 이상 벌리세요 (가운데에 두 소자 이름·크기와 tail 자리가 필요)')
+        # 7b. a label repeating the port name on the same drawn piece of wire
+        port_at = {}
+        for k, (xy, kind, info) in enumerate(pts):
+            if kind == "port":
+                port_at.setdefault((info.lower(), geo.find(nS + k)), xy)
+        for k, (xy, kind, info) in enumerate(pts):
+            if kind == "label" and (info.lower(), geo.find(nS + k)) in port_at:
+                out.append(f'[규칙] 같은 선에 port "{info}"이(가) 있는데 이름표 "{info}"을(를) 또 붙임: {_xy(xy)} '
+                           f'→ 이름표를 지우세요 (port가 이미 이름)')
+        for net, pc in pieces.items():
+            if len(pc) >= 2:
+                parts_ = " / ".join(", ".join(v) for v in pc.values())
+                out.append(f"[규칙] 전류 경로 노드 {net}을(를) 이름표로만 이음 ({parts_}) → 이름표는 바이어스·미러 게이트·클록용. "
+                           f"소자 배치 순서를 바꿔 선으로 잇으세요 (SKILL.md \"회로별 가로 배치\")")
+        # 8. one net, several names; duplicate device names; explicit wire net names
         for r, lst in C["names"].items():
             if len(lst) > 1:
                 out.append(f"[규칙] 한 넷에 이름이 여러 개: {', '.join(lst)} → 선이 잘못 이어졌거나 이름표가 틀렸습니다")
@@ -1451,14 +1535,18 @@ class Schematic:
                         out.append(f'[겹침] 글자가 너무 가까움(한 덩어리로 읽힘): "{T[i][1]}" ↔ "{T[j][1]}"')
         for b, s, owner in T:
             for p, q, o in self.segs:
-                if _seg_hits_box(p, q, b, pad=1.5):
-                    out.append(f'[겹침] 글자가 선에 닿음: "{s}" (선 {p}→{q})')
+                wide = (b[0] - TEXT_GAP, b[1] + 1.5, b[2] + TEXT_GAP, b[3] - 1.5)   # side clearance
+                if _seg_hits_box(p, q, wide, pad=0):
+                    out.append(f'[겹침] 글자가 선에 닿음(또는 {TEXT_GAP} px 안으로 붙음): "{s}" (선 {_xy(p)}→{_xy(q)})')
                     break
             for bb, o in self.bodies:
                 if o == owner and o:
                     continue
                 if _boxes_overlap(b, bb, pad=1.5):
                     out.append(f'[겹침] 글자가 기호 위에 있음: "{s}" ↔ {o}')
+                    break
+                if _boxes_overlap((b[0] - TEXT_GAP, b[1] + 1.5, b[2] + TEXT_GAP, b[3] - 1.5), bb, pad=0):
+                    out.append(f'[겹침] 글자가 기호에 붙음({TEXT_GAP} px 안): "{s}" ↔ {o}')
                     break
         # supply rails: every lead that reaches a rail's height must land on the rail itself
         for ry, rx1, rx2, rname in self.rails:
@@ -1527,30 +1615,35 @@ class Schematic:
             return f' data-net="{html.escape(self._netmap.get(n, n))}"'
         return re.sub(r"\x00(\d+)\x00", sub, body)
 
-    def save(self, stem, png=True, theme="light", scale=2, strict=False, netlist=None, subckt=None) -> List[str]:
+    def save(self, stem, png=True, theme="light", scale=2, strict=False, netlist=None, subckt=None,
+             cells=None) -> List[str]:
         """Write <stem>.svg (and <stem>.png). Prints and returns every problem found:
-        [겹침] label overlaps, [규칙] drawing rules, [넷리스트] connectivity vs netlist (if given).
+        [겹침] label overlaps, [규칙] drawing rules, [넷리스트] connectivity vs netlist (if given),
+        [셀] block pins vs the cells' own drawings (cells={"cell": Schematic}, if given).
         strict=True exits with code 1 when anything is wrong."""
         stem = Path(stem).expanduser()
         stem.parent.mkdir(parents=True, exist_ok=True)
         problems = self.check()
         if netlist:
             problems += self.check_netlist(netlist, subckt)
+        if cells:
+            problems += self.check_cells(cells)
         svg = self.svg(theme)
         stem.with_suffix(".svg").write_text(svg, encoding="utf-8")
         png_ok = png and _png(svg, stem.with_suffix(".png"), scale)
         for p in problems:
             print("⚠ " + p)
         print(f"저장: {stem.with_suffix('.svg')}" + (f", {stem.with_suffix('.png')}" if png_ok else "")
-              + ("  " + _summary(problems, bool(netlist), self.rules)))
+              + ("  " + _summary(problems, bool(netlist), self.rules, bool(cells))))
         if strict and problems:
             raise SystemExit(1)
         return problems
 
 
 
-def _summary(problems, netlist, rules):
-    cats = [("겹침", "[겹침]")] + ([("규칙", "[규칙]")] if rules else []) + ([("넷리스트", "[넷리스트]")] if netlist else [])
+def _summary(problems, netlist, rules, cells=False):
+    cats = [("겹침", "[겹침]")] + ([("규칙", "[규칙]")] if rules else []) + ([("넷리스트", "[넷리스트]")] if netlist else []) \
+        + ([("셀", "[셀]")] if cells else [])
     if not problems:
         return "(" + "·".join(c for c, _ in cats) + " 검사 통과)"
     n = {c: sum(p.startswith(t) for p in problems) for c, t in cats}

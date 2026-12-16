@@ -1,0 +1,12 @@
+* Telescopic cascode OTA, NMOS input, PMOS cascode mirror load (reference for examples/telescopic.py)
+.subckt telescopic inp inn out vb1 vb2 vb3 vdd vss
+MM9 tail vb1 vss vss nmos w=40u l=0.5u
+MM1 x1 inp tail vss nmos w=20u l=0.5u
+MM2 x2 inn tail vss nmos w=20u l=0.5u
+MM3 a vb2 x1 vss nmos w=20u l=0.5u
+MM4 out vb2 x2 vss nmos w=20u l=0.5u
+MM5 a vb3 y1 vdd pmos w=20u l=0.5u
+MM6 out vb3 y2 vdd pmos w=20u l=0.5u
+MM7 y1 a vdd vdd pmos w=20u l=0.5u
+MM8 y2 a vdd vdd pmos w=20u l=0.5u
+.ends

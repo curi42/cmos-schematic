@@ -21,8 +21,9 @@ jx = 200
 s.wire(m6["bot"], (m6["bot"][0], 170), (jx, 170), (jx, 110))
 s.dot(jx, 110)
 s.dot(m6["bot"][0], 170)
-s.label(m6["bot"][0], 200, "ibias", side="left")
-s.isource((m6["bot"][0], 170), (m6["bot"][0], VSS), "Ibias", "외부", ext=True)
+s.wire((m6["bot"][0], 170), (m6["bot"][0], 210)); s.dot(m6["bot"][0], 210)
+s.wire((m6["bot"][0], 210), (40, 210)); s.port(40, 210, "ibias", side="left")
+s.isource((m6["bot"][0], 210), (m6["bot"][0], VSS), "Ibias", "외부", ext=True)
 
 # input pair (body tied to tail)
 m1 = s.mos("M1", 200, 240, "pmos", w=160, l=0.47, nf=80, body="tail")
@@ -58,8 +59,8 @@ s.port(620, 300, "out", side="right")
 s.dot(570, 300)
 s.cap((570, 300), (570, VSS), "CL", "1 pF (부하)", ext=True)
 
-s.rail(VSS, 40, 640, "VSS")
-s.rail(VDD, 40, 640, "VDD")
+s.rail(VSS, 20, 640, "VSS")
+s.rail(VDD, 20, 640, "VDD")
 s.note(350, 500, "더미 트랜지스터는 생략. 입력쌍의 보디는 tail에 연결.")
 
 if __name__ == "__main__":
