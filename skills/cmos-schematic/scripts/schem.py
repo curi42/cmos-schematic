@@ -1222,9 +1222,27 @@ class Schematic:
                         if _on_seg(e, a, b) and not _same(e, d["pins"].get(t_, (None, None)))]
                 if not ok and lead:
                     nm, t_ = lead[0]
-                    out.append(f"[규칙] 선 끝이 {nm}의 리드 중간에 닿음: {_xy(e)} → 연결로 치지 않습니다. "
-                               f"리드 끝 단자 {_xy(self.devs[[d['name'] for d in self.devs].index(nm)]['pins'][t_])}에서 잇거나 "
-                               f"소자 좌표를 옮겨 단자가 그 점에 오게 하세요")
+                    pin = self.devs[[d['name'] for d in self.devs].index(nm)]['pins'][t_]
+                    vert = abs(e[0] - pin[0]) < TOL
+                    span = None
+                    for p, q, wj in segs:                       # user wire continuing the lead from its pin
+                        if wj == wi or wj in rail_w:
+                            continue
+                        for a, b in ((p, q), (q, p)):
+                            if _same(a, pin) and (abs(b[0] - pin[0]) < TOL if vert else abs(b[1] - pin[1]) < TOL):
+                                span = (a, b)
+                    if span:
+                        k = 1 if vert else 0
+                        lo, hi = sorted((span[0][k], span[1][k]))
+                        ax = "y" if vert else "x"
+                        out.append(f"[규칙] 선 끝이 {nm}의 리드 중간에 닿음: {_xy(e)} → 리드는 기호의 일부라 연결로 치지 않습니다. "
+                                   f"그 노드는 {ax}={lo:g}~{hi:g} 사이의 선 위에서 T로 붙이세요. 선을 꺾지 말고, 붙일 소자를 이웃 소자와 "
+                                   f"같은 줄에 두고 T에서 곧게 내려 단자에 닿게 하거나, 단자가 그 높이에 오도록 소자 좌표를 옮기세요 "
+                                   f"(MOS: 위 단자 cy−40, 아래 단자 cy+40, 게이트 cy)")
+                    else:
+                        out.append(f"[규칙] 선 끝이 {nm}의 리드 중간에 닿음: {_xy(e)} → 리드는 기호의 일부라 연결로 치지 않습니다. "
+                                   f"단자 {_xy(pin)}에서 잇되, 선을 꺾지 말고 붙일 소자의 단자가 그 높이에 오도록 소자 좌표를 옮기세요. "
+                                   f"위아래 소자 단자가 맞닿아 있으면 사이를 20 px 이상 벌려 선을 넣고 그 선 위에 T로 붙입니다")
                 elif not ok:
                     out.append(f"[규칙] 끝이 떠 있는 선: {_xy(e)} → 단자·다른 선·port·label에 닿게 하세요")
         for k, (xy, kind, info) in enumerate(pts):
@@ -1334,6 +1352,7 @@ class Schematic:
             return T.get(di, {}).get(r, (None, None))[0]
         lead = lambda d: d["pins"]["d"][0]                  # x of the drain / source lead line
         Mi = [di for di, d in enumerate(self.devs) if d["typ"] == "M"]
+        paired = set()                                      # diff-pair members and their tails
         for ia, a_ in enumerate(Mi):
             for b_ in Mi[ia + 1:]:
                 A_, B_ = self.devs[a_], self.devs[b_]
@@ -1344,12 +1363,14 @@ class Schematic:
                     continue
                 if lead(A_) > lead(B_):
                     a_, b_, A_, B_ = b_, a_, B_, A_
+                paired |= {a_, b_}
                 ax2 = lead(A_) + lead(B_)                   # twice the axis x
                 face = lambda d: "left" if d["pins"]["g"][0] < lead(d) else "right"
                 if face(A_) == face(B_):
                     out.append(f'[규칙] 차동쌍 {A_["name"]}·{B_["name"]}의 게이트가 같은 쪽({face(A_)})을 봄 → '
                                f'오른쪽 소자에 flip=True를 줘 좌우 거울로 (둘 다 바깥 또는 둘 다 안쪽)')
                 tails = [di for di in Mi if di not in (a_, b_) and sa in (tnet(di, "d"), tnet(di, "s"))]
+                paired |= set(tails)
                 for di in tails:
                     x = lead(self.devs[di])
                     if abs(2 * x - ax2) > 10:
@@ -1367,6 +1388,33 @@ class Schematic:
                         out.append(f'[규칙] 좌우 대칭이 아님: {C_["name"]}(x={lead(C_):g})·{m_["name"]}(x={lead(m_):g})이(가) '
                                    f'차동쌍 {A_["name"]}·{B_["name"]}의 축 x={ax2 / 2:g}에서 같은 거리가 아님 '
                                    f'→ 양쪽 간격을 같게 (사이에 다른 소자를 끼우지 말 것)')
+        # 7g. a device hung beside a stack node sits on an existing row (same cy as another MOS)
+        def ends(di):
+            d = self.devs[di]
+            hi, lo = sorted(("d", "s"), key=lambda r: d["pins"][r][1])
+            return tnet(di, hi), tnet(di, lo)
+        stack = set()
+        for u in Mi:
+            for l_ in Mi:
+                U, Lw = self.devs[u], self.devs[l_]
+                if u != l_ and abs(lead(U) - lead(Lw)) < TOL and U["pins"]["g"][1] < Lw["pins"]["g"][1]:
+                    n_ = ends(u)[1]
+                    if n_ is not None and n_ == ends(l_)[0] and n_.lower() not in supply:
+                        stack.add((n_, u)); stack.add((n_, l_))
+        rows = {}
+        for di in Mi:
+            rows.setdefault(self.devs[di]["pins"]["g"][1], []).append(di)
+        for n_ in {n for n, _ in stack}:
+            members = {di for nn, di in stack if nn == n_}
+            for di in Mi:
+                if di in members or di in paired or n_ not in (tnet(di, "d"), tnet(di, "s")):
+                    continue
+                cy = self.devs[di]["pins"]["g"][1]
+                if len(rows[cy]) < 2:
+                    near = sorted({self.devs[m]["pins"]["g"][1] for m in members}, key=lambda y: abs(y - cy))
+                    out.append(f'[규칙] {self.devs[di]["name"]}이(가) 줄에서 벗어남 (cy={cy:g}): 노드 {n_}에 붙은 옆 소자는 '
+                               f'다른 소자와 같은 줄에 두세요 (예: cy={" 또는 ".join(f"{y:g}" for y in near)}). '
+                               f'노드에서 T로 곧게 내려(올려) 단자에 닿게 합니다')
         # 7e. ports sit at the free end of their own wire (or right on a pin), never in a line's middle
         for k, (xy, kind, info) in enumerate(pts):
             if kind != "port":

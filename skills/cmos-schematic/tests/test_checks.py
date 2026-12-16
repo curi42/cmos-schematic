@@ -335,6 +335,12 @@ class Placement(unittest.TestCase):
         s.wire((90, 210), (40, 210)); s.port(40, 210, "a", "left")
         self.assertTrue(has(problems(s), "리드 중간에 닿음"), problems(s))
 
+    def test_lead_middle_gives_the_span(self):
+        s = Schematic("t")
+        a = s.mos("M6", 700, 230, "pmos", flip=True, gate="vb2"); b = s.mos("M8", 700, 350, "nmos", flip=True, gate="vb3")
+        s.wire(a["bot"], b["top"]); s.wire((680, 250), (600, 250)); s.port(600, 250, "x", "left")
+        self.assertTrue(has(problems(s), "y=270~310 사이의 선 위에서 T로"), problems(s))
+
 
 class Cells(unittest.TestCase):
     def test_block_pins_against_cell_drawing(self):
@@ -392,6 +398,14 @@ class Textbook(unittest.TestCase):
         out = folded(('s.wire(m11["bot"], (440, VSS))',
                       's.wire(m11["bot"], (440, VSS)); s.wire((350, 310), (390, 310)); s.label(390, 310, "zz", "right")'))
         self.assertTrue(has(out, "소자 글자가 선에 너무 붙음"), out)
+
+    def test_side_device_off_row(self):
+        src = (EX / "fc_side.py").read_text(encoding="utf-8").split("if __name__")[0]
+        for cy, bad in ((330, True), (350, False)):
+            g = {"__name__": "x", "__file__": str(EX / "fc_side.py")}
+            with contextlib.redirect_stdout(io.StringIO()):
+                exec(src.replace('s.mos("MPD", 900, 350,', f's.mos("MPD", 900, {cy},'), g)
+            self.assertEqual(has(problems(g["s"]), "줄에서 벗어남"), bad, cy)
 
     def test_rail_name_upper_and_m_text(self):
         s = Schematic("t")
